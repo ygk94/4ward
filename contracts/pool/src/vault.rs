@@ -834,6 +834,11 @@ pub(crate) fn open_position(env: &Env, hedge: &Hedge) {
         }
     }
     set_exposure(env, &hedge.currency, e);
+    // entrées lues au règlement : en vie jusqu'après la fenêtre de lecture du cours (faille TM-19)
+    let ttl = crate::hedge::ttl_until_settled(env, hedge.maturity);
+    let p = env.storage().persistent();
+    p.extend_ttl(&VaultKey::Exposure(hedge.currency.clone()), ttl, ttl);
+    p.extend_ttl(&VaultKey::OwnerReserved(hedge.owner.clone()), ttl, ttl);
     PositionReserved { currency: hedge.currency.clone(), side: hedge.side, margin: hedge.margin }.publish(env);
 }
 
@@ -1103,6 +1108,7 @@ mod tests {
         let usdc = env.register_stellar_asset_contract_v2(admin.clone()).address();
         let oracle = env.register(mock_oracle::MockOracle, (&admin,));
         let pool = env.register(Pool, (&admin, &usdc, &oracle, &50u32));
+        crate::hedge::relax_rules_for_tests(&env, &pool);
         PoolClient::new(&env, &pool).set_senior_deposits_open(&true); // fermés par défaut (B5)
         Setup { env, admin, pool, usdc }
     }
@@ -2560,7 +2566,9 @@ mod tests {
         let admin = Address::generate(&env);
         let usdc = env.register_stellar_asset_contract_v2(admin.clone()).address();
         let oracle = env.register(mock_oracle::MockOracle, (&admin,));
-        let c = PoolClient::new(&env, &env.register(Pool, (&admin, &usdc, &oracle, &50u32)));
+        let c_id = env.register(Pool, (&admin, &usdc, &oracle, &50u32));
+        crate::hedge::relax_rules_for_tests(&env, &c_id);
+        let c = PoolClient::new(&env, &c_id);
         // Pas de mock_all_auths : l'admin n'a rien signé.
         let lp = Address::generate(&env);
         assert!(c.try_set_allowed(&Role::Lp, &lp, &true).is_err());
@@ -2821,7 +2829,9 @@ mod tests {
         let admin = Address::generate(&env);
         let usdc = env.register_stellar_asset_contract_v2(admin.clone()).address();
         let oracle = env.register(mock_oracle::MockOracle, (&admin,));
-        let c = PoolClient::new(&env, &env.register(Pool, (&admin, &usdc, &oracle, &50u32)));
+        let c_id = env.register(Pool, (&admin, &usdc, &oracle, &50u32));
+        crate::hedge::relax_rules_for_tests(&env, &c_id);
+        let c = PoolClient::new(&env, &c_id);
         assert!(!c.senior_deposits_open());
         let lp = Address::generate(&env);
         c.set_allowed(&Role::Lp, &lp, &true);

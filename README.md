@@ -256,7 +256,7 @@ The MVP shows the safety net (cap + gross capacity rule, more conservative); net
 
 **Reflector integration.** The contract only talks to the oracle through the SEP-40 interface (`lastprice`, `price(asset, timestamp)`, `decimals`) and has been verified against Reflector FX testnet (`CCSSOHTBL3LEWUCBBEB5NJFC2OKFRC74OWEIJIZLRJBGAAU4VMU5NV4W`: 14 decimals, USD base, history and rounding to the 300 s period). The demo pool is built with a mock-oracle with the same interface, controlled by the admin, to trigger the peso crash during the video; in production, Reflector's address is passed to the constructor, with no code change.
 
-Errors: Vault 100-112, Payment 200-206, Pricing 300-312, USDC token #10 (insufficient balance); full table: `docs/payment-cli.md` (§ Erreurs à traduire).
+Errors: Vault 100-120, Payment 200-223, Pricing 300-315, Admin 400-410, USDC token #10 (insufficient balance); full table: `docs/payment-cli.md` (§ Erreurs à traduire).
 
 A Soroban transaction cannot contain a classic operation: the front chains `settle()` then the path payment, in two transactions.
 
@@ -295,7 +295,8 @@ fn open_hedge(owner: Address, supplier: Address, currency: Symbol, side: Side,
               notional: i128, duration_secs: u64, cap_bps: u32,
               worst_rate: Option<i128>) -> u64;          // rejected (#210) if the locked rate is worse than worst_rate
 fn settle(hedge_id: u64) -> i128;                        // permissionless after maturity: credits margin ± P&L to the owner's claimable balance
-fn settle_and_pay(hedge_id: u64, max_usdc: i128, deadline: u64) -> i128; // SME: settle + swap USDC→currency on Soroswap (exact output) + pay the supplier, one transaction
+fn settle_and_pay(hedge_id: u64, max_usdc: i128, deadline: u64) -> i128; // SME: settle + swap USDC→currency on Soroswap (exact output) + pay the supplier, one transaction;
+                                                         // the SME signs only fixed amounts, the contract swaps and refunds the rest; blocked while paused
 fn set_payment_route(currency: Symbol, token: Address, router: Address); // admin
 fn claim(owner: Address) -> i128;                        // owner: receive the whole claimable balance
 fn claim_for(owner: Address) -> i128;                    // permissionless (keeper): pay the owner's claimable balance to the owner
@@ -305,12 +306,23 @@ fn set_allowed(role: Role, who: Address, allowed: bool);   // admin, pilot allow
 fn set_hedge_limits(max_hedge_notional: Option<i128>, max_duration_secs: Option<u64>,
                     max_open_per_sme: Option<u32>);       // admin, pilot limits per hedge (#211-#215)
 fn pilot_limits() -> PilotLimits;
-fn close_early(hedge_id: u64) -> i128;                   // owner only, before maturity: close at market price
+fn close_early(hedge_id: u64) -> i128;                   // owner only, before maturity, not while paused, after 1 h of holding (#222):
+                                                         // market forward without spread at the rates frozen at open, then exit fee (spread) after the cap
+fn set_trading_rules(rules: TradingRules);               // admin: minimum duration (default 1 day, #221), minimum holding before close_early
+                                                         // (default 1 h), market hours (default on: quote/open/close_early refused Fri 21:00-Sun 22:00 UTC, #315)
+fn trading_rules() -> TradingRules;
 fn record_fixing(hedge_id: u64) -> i128;                 // permissionless after maturity: lock the maturity rate without settling
 fn settle_fallback(hedge_id: u64) -> i128;               // admin only, only once no maturity rate exists or can come: zero P&L, margin returned
 fn get_hedge(hedge_id: u64) -> Option<Hedge>;
 fn time_factor() -> u32;                                 // 1 = real time
 fn set_time_factor(factor: u32);                         // admin, demo build only (else #208): 25,920 → 90 d in 5 real minutes
+// Admin
+fn propose_upgrade(new_wasm_hash: BytesN<32>);           // admin: announce a code upgrade, applicable after 48 h (5 min in the demo build)
+fn cancel_upgrade(caller: Address);                      // admin or guardian: cancel the announced upgrade
+fn pending_upgrade() -> Option<PendingUpgrade>;
+fn upgrade(new_wasm_hash: BytesN<32>);                   // admin: apply the announced upgrade once the delay has passed (#407-#409)
+fn pause(caller: Address); fn unpause();                 // guardian or admin / admin: pause blocks deposits, opens, close_early, settle_and_pay
+fn usdc() -> Address; fn oracle() -> Address;            // deployment settings (constructor checks oracle 14 decimals, USDC 7 decimals, spread ≤ 5 %)
 ```
 
 ---

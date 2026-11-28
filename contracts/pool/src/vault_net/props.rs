@@ -122,6 +122,7 @@ impl Net {
         let usdc = env.register_stellar_asset_contract_v2(admin.clone()).address();
         let oracle = env.register(MockOracle, (&admin,));
         let pool = env.register(Pool, (&admin, &usdc, &oracle, &50u32));
+        crate::hedge::relax_rules_for_tests(&env, &pool);
         PoolClient::new(&env, &pool).set_senior_deposits_open(&true); // fermés par défaut (B5)
         let c = PoolClient::new(&env, &pool);
         c.set_rate(&Symbol::new(&env, "USD"), &400);

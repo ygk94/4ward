@@ -60,9 +60,10 @@ mod pricing_tests {
         env.mock_all_auths();
         env.ledger().set_timestamp(T0);
         let admin = Address::generate(&env);
-        let usdc = Address::generate(&env);
+        let usdc = env.register_stellar_asset_contract_v2(Address::generate(&env)).address();
         let oracle = env.register(TestOracle, ());
         let pool = env.register(Pool, (&admin, &usdc, &oracle, 50u32));
+        crate::hedge::relax_rules_for_tests(&env, &pool);
         Setup { env, pool, oracle }
     }
 
@@ -343,9 +344,11 @@ mod pricing_tests {
         // Pas de mock_all_auths : l'admin n'a rien signé.
         let env = Env::default();
         let admin = Address::generate(&env);
-        let usdc = Address::generate(&env);
+        let usdc = env.register_stellar_asset_contract_v2(Address::generate(&env)).address();
         let oracle = env.register(TestOracle, ());
-        let pool = PoolClient::new(&env, &env.register(Pool, (&admin, &usdc, &oracle, 50u32)));
+        let pool_id = env.register(Pool, (&admin, &usdc, &oracle, 50u32));
+        crate::hedge::relax_rules_for_tests(&env, &pool_id);
+        let pool = PoolClient::new(&env, &pool_id);
         assert!(pool.try_set_rate(&mxn(&env), &700).is_err());
         assert!(pool.try_set_spread(&50).is_err());
     }
@@ -444,9 +447,11 @@ mod pricing_tests {
         // Sans mock_all_auths : l'admin n'a rien signé.
         let env = Env::default();
         let admin = Address::generate(&env);
-        let usdc = Address::generate(&env);
+        let usdc = env.register_stellar_asset_contract_v2(Address::generate(&env)).address();
         let oracle = env.register(TestOracle, ());
-        let pool = PoolClient::new(&env, &env.register(Pool, (&admin, &usdc, &oracle, 50u32)));
+        let pool_id = env.register(Pool, (&admin, &usdc, &oracle, 50u32));
+        crate::hedge::relax_rules_for_tests(&env, &pool_id);
+        let pool = PoolClient::new(&env, &pool_id);
         assert!(pool.try_set_min_cap(&mxn(&env), &500).is_err());
     }
 
@@ -491,9 +496,10 @@ mod pricing_tests {
         env.mock_all_auths();
         env.ledger().set_timestamp(T0);
         let admin = Address::generate(&env);
-        let usdc = Address::generate(&env);
+        let usdc = env.register_stellar_asset_contract_v2(Address::generate(&env)).address();
         let oracle = env.register(mock_oracle::MockOracle, (&admin,));
         let pool = env.register(Pool, (&admin, &usdc, &oracle, 50u32));
+        crate::hedge::relax_rules_for_tests(&env, &pool);
         (env, pool, oracle)
     }
 
@@ -714,6 +720,21 @@ mod pricing_tests {
         assert_eq!(client.price(&mxn, &T0), None);
     }
 
+    /// Passé 23 h après l'échéance, l'oracle n'est plus lu (`FIXING_READ_LIMIT_SECS`) : sans cours figé, le cours
+    /// est absent, même si l'historique de l'oracle l'a encore. Avant, entre 23 h 35 et 25 h, le cours lu changeait
+    /// avec l'heure de l'appel (moyenne partielle, puis cours unique, puis cours de l'heure suivante).
+    #[test]
+    fn pricing_fixing_not_read_after_23_hours() {
+        let (env, pool, oracle) = setup_mock_oracle();
+        let maturity = T0 + 3_600;
+        mock_price_at(&env, &oracle, maturity, MXN_SPOT);
+        mock_price_at(&env, &oracle, maturity + 600, MXN_SPOT * 2);
+        env.ledger().set_timestamp(maturity + pricing::FIXING_READ_LIMIT_SECS);
+        assert_eq!(read(&env, &pool, maturity), FixingRead::Found(MXN_SPOT));
+        env.ledger().set_timestamp(maturity + pricing::FIXING_READ_LIMIT_SECS + 1);
+        assert_eq!(read(&env, &pool, maturity), FixingRead::Missing);
+    }
+
     /// MXN ouvert mais sans prix sur l'oracle : le refus doit venir de `check_cap`, pas de `spot`.
     #[test]
     #[should_panic(expected = "Error(Contract, #307)")]
@@ -780,6 +801,7 @@ fn setup<'a>() -> Setup<'a> {
     oracle.set_price(&OracleAsset::Other(Symbol::new(&env, "MXN")), &SPOT_0);
 
     let pool_id = env.register(Pool, (&admin, &usdc_id, &oracle_id, 50u32));
+    crate::hedge::relax_rules_for_tests(&env, &pool_id);
     let pool = PoolClient::new(&env, &pool_id);
     pool.set_allowed(&Role::Lp, &lp, &true); // liste blanche des LP active par défaut (B9)
     pool.set_allowed(&Role::Sme, &lucia, &true); // liste blanche des PME active par défaut (B9)
@@ -1478,6 +1500,8 @@ mod mock_soroswap {
     #[contracttype]
     enum Key {
         Price,
+        /// Routeur malhonnête : rend un stroop de moins que promis.
+        Short,
     }
 
     #[contract]
@@ -1495,8 +1519,17 @@ mod mock_soroswap {
             env.storage().instance().set(&Key::Price, &price);
         }
 
+        pub fn set_short(env: Env, short: bool) {
+            env.storage().instance().set(&Key::Short, &short);
+        }
+
         pub fn router_get_amounts_in(env: Env, amount_out: i128, _path: Vec<Address>) -> Vec<i128> {
             vec![&env, amount_in(&env, amount_out), amount_out]
+        }
+
+        /// Le routeur de test détient lui-même la liquidité : c'est lui qui reçoit l'entrée.
+        pub fn router_pair_for(env: Env, _token_a: Address, _token_b: Address) -> Address {
+            env.current_contract_address()
         }
 
         pub fn swap_tokens_for_exact_tokens(
@@ -1517,7 +1550,9 @@ mod mock_soroswap {
             }
             let me = env.current_contract_address();
             token::Client::new(&env, &path.get(0).unwrap()).transfer(&to, &me, &needed);
-            token::Client::new(&env, &path.get(1).unwrap()).transfer(&me, &to, &amount_out);
+            let short: bool = env.storage().instance().get(&Key::Short).unwrap_or(false);
+            let sent = if short { amount_out - 1 } else { amount_out };
+            token::Client::new(&env, &path.get(1).unwrap()).transfer(&me, &to, &sent);
             vec![&env, needed, amount_out]
         }
     }
@@ -1663,33 +1698,75 @@ fn settle_and_pay_needs_the_owner_signature() {
     assert_eq!(auths[0].0, s.lucia);
 }
 
-/// Relecture de Hugo : la PME signe l'appel au routeur avec ses arguments exacts. La date limite doit donc être
-/// un argument qu'elle signe, pas une valeur calculée par le contrat à l'exécution (qui ne correspondrait jamais à
-/// celle de la simulation). On vérifie que le routeur reçoit exactement la date signée.
+/// La PME ne signe que des montants fixes : `settle_and_pay` (avec son maximum et sa date limite) et le versement de
+/// son maximum au contrat. Rien sur le routeur : le montant exact d'USDC de l'échange change dès que le prix de la
+/// paire bouge entre la simulation et l'exécution, une signature dessus ferait échouer la transaction.
 #[test]
-fn settle_and_pay_passes_the_signed_deadline_to_the_router() {
+fn settle_and_pay_owner_signs_only_fixed_amounts() {
     use soroban_sdk::testutils::AuthorizedFunction;
     let s = setup();
     let id = open_funded(&s, Side::BuyCurrency);
-    let (_, router) = payment_route(&s);
+    payment_route(&s);
     at_maturity(&s, SWAP_PRICE);
     let deadline = s.env.ledger().timestamp() + 1_234;
-    s.pool.settle_and_pay(&id, &SWAP_COST, &deadline);
+    s.pool.settle_and_pay(&id, &(SWAP_COST + 777), &deadline);
 
-    // l'arbre signé par Lucía contient l'échange, avec exactement sa date limite et son maximum
     let auths = s.env.auths();
-    let swap = auths[0]
-        .1
-        .sub_invocations
-        .iter()
-        .find_map(|i| match &i.function {
-            AuthorizedFunction::Contract((c, f, args)) if *c == router && *f == Symbol::new(&s.env, "swap_tokens_for_exact_tokens") => Some(args.clone()),
-            _ => None,
-        })
-        .expect("échange signé par Lucía");
-    let signed_max: i128 = soroban_sdk::FromVal::from_val(&s.env, &swap.get(1).unwrap());
-    let signed_deadline: u64 = soroban_sdk::FromVal::from_val(&s.env, &swap.get(4).unwrap());
-    assert_eq!((signed_max, signed_deadline), (SWAP_COST, deadline));
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, s.lucia);
+    let root = &auths[0].1;
+    match &root.function {
+        AuthorizedFunction::Contract((c, f, args)) => {
+            assert_eq!((c, f), (&s.pool.address, &Symbol::new(&s.env, "settle_and_pay")));
+            let signed_max: i128 = soroban_sdk::FromVal::from_val(&s.env, &args.get(1).unwrap());
+            let signed_deadline: u64 = soroban_sdk::FromVal::from_val(&s.env, &args.get(2).unwrap());
+            assert_eq!((signed_max, signed_deadline), (SWAP_COST + 777, deadline));
+        }
+        _ => panic!("racine inattendue"),
+    }
+    // une seule sous-signature : le versement de son maximum au contrat
+    assert_eq!(root.sub_invocations.len(), 1);
+    match &root.sub_invocations[0].function {
+        AuthorizedFunction::Contract((c, f, args)) => {
+            assert_eq!((c, f), (&s.usdc.address, &Symbol::new(&s.env, "transfer")));
+            let amount: i128 = soroban_sdk::FromVal::from_val(&s.env, &args.get(2).unwrap());
+            assert_eq!(amount, SWAP_COST + 777);
+        }
+        _ => panic!("sous-signature inattendue"),
+    }
+    // le surplus de son maximum lui est rendu
+    let h = s.pool.get_hedge(&id).unwrap();
+    let payout = h.margin + hedge::pnl(&s.env, Side::BuyCurrency, NOTIONAL, h.locked_rate, SWAP_PRICE, h.margin);
+    assert_eq!(s.usdc.balance(&s.lucia), LUCIA_START - h.margin + payout - SWAP_COST);
+    assert_eq!(s.usdc.balance(&s.pool.address), s.pool.total_assets());
+}
+
+/// Sans `mock_all_auths` : seule la PME signe (arbre exact), le contrat autorise lui-même le transfert vers la paire.
+/// Vérifie que l'échange passe avec les vraies règles d'autorisation de Soroban.
+#[test]
+fn settle_and_pay_works_with_strict_auth() {
+    use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+    use soroban_sdk::IntoVal;
+    let s = setup();
+    let id = open_funded(&s, Side::BuyCurrency);
+    let (mxn_token, _) = payment_route(&s);
+    at_maturity(&s, SWAP_PRICE);
+    let deadline = s.env.ledger().timestamp() + 300;
+    let max = SWAP_COST + 10;
+    let transfer_args = (s.lucia.clone(), s.pool.address.clone(), max).into_val(&s.env);
+    let sub = [MockAuthInvoke { contract: &s.usdc.address, fn_name: "transfer", args: transfer_args, sub_invokes: &[] }];
+    s.env.mock_auths(&[MockAuth {
+        address: &s.lucia,
+        invoke: &MockAuthInvoke {
+            contract: &s.pool.address,
+            fn_name: "settle_and_pay",
+            args: (id, max, deadline).into_val(&s.env),
+            sub_invokes: &sub,
+        },
+    }]);
+    assert_eq!(s.pool.settle_and_pay(&id, &max, &deadline), SWAP_COST);
+    assert_eq!(mxn_token.balance(&s.supplier), NOTIONAL);
+    assert_eq!(s.usdc.balance(&s.pool.address), s.pool.total_assets());
 }
 
 #[test]
@@ -1758,6 +1835,8 @@ struct Books {
     fallbacks: u32,
     /// ouvertures refusées par le plafond par propriétaire (120)
     owner_cap_refusals: u32,
+    /// clôtures anticipées refusées par la garde contre un cours aberrant (314)
+    deviation_refusals: u32,
 }
 
 fn check_invariants(s: &Setup, open: &[Open], books: &Books, step: &str) {
@@ -1865,8 +1944,13 @@ fn run_scenario(seed: u64) -> Books {
             // clôture anticipée d'une couverture pas encore échue
             6 => {
                 if let Some(i) = open.iter().position(|h| h.maturity > now) {
-                    let payout = s.pool.close_early(&open[i].id);
-                    record_close(&mut open, i, payout, &mut books);
+                    match s.pool.try_close_early(&open[i].id) {
+                        Ok(Ok(payout)) => record_close(&mut open, i, payout, &mut books),
+                        // le peso a bougé de plus de 2 % par rapport à la médiane des 30 dernières minutes :
+                        // garde contre un cours aberrant (TM-46), refus voulu, la couverture reste ouverte
+                        Err(Ok(e)) if e == contract_err(PricingError::SpotDeviates as u32) => books.deviation_refusals += 1,
+                        other => panic!("clôture anticipée inattendue : {:?}", other),
+                    }
                 }
             }
             // la PME réclame (ou le robot pousse) son solde
@@ -2368,12 +2452,15 @@ fn record_fixing_and_fallback_work_while_paused() {
 // ---- Clôture anticipée ----
 
 /// Taux de sortie attendu : forward du jour pour `remaining` secondes, sens inverse de `side`.
-fn exit_rate(s: &Setup, side: Side, remaining: u64) -> i128 {
-    let exit = match side {
-        Side::BuyCurrency => Side::SellCurrency,
-        Side::SellCurrency => Side::BuyCurrency,
-    };
-    s.env.as_contract(&s.pool.address, || crate::pricing::forward_rate(&s.env, &Symbol::new(&s.env, "MXN"), exit, remaining))
+/// Conditions attendues d'une clôture anticipée maintenant : (taux de sortie sans spread, frais, P&L net de frais).
+fn exit_terms(s: &Setup, id: u64, remaining: u64) -> (i128, i128, i128) {
+    let h = s.pool.get_hedge(&id).unwrap();
+    s.env.as_contract(&s.pool.address, || {
+        let (rate, spread) = crate::pricing::exit_quote(&s.env, id, &h.currency, remaining);
+        let fee = crate::pricing::margin_for(&s.env, crate::pricing::to_usdc(&s.env, h.notional, rate), spread);
+        let gross = hedge::pnl(&s.env, h.side, h.notional, h.locked_rate, rate, h.margin);
+        (rate, fee, gross.saturating_sub(fee).max(-h.margin))
+    })
 }
 
 #[test]
@@ -2384,8 +2471,7 @@ fn close_early_unchanged_market_costs_the_spreads() {
     set_spot(&s, SPOT_0);
 
     // cours inchangé : Lucía perd l'aller-retour des spreads (≈ 1 %), rien de plus
-    let rate = exit_rate(&s, Side::BuyCurrency, MATURITY_IN / 2);
-    let pnl = hedge::pnl(&s.env, Side::BuyCurrency, NOTIONAL, HEDGE_LOCKED, rate, HEDGE_MARGIN);
+    let (_, _, pnl) = exit_terms(&s, id, MATURITY_IN / 2);
     assert!(pnl < 0 && pnl > -HEDGE_COST / 90);
     let paid = s.pool.close_early(&id);
     assert_closed_early(&s, id, paid, HEDGE_MARGIN + pnl, -pnl);
@@ -2398,8 +2484,7 @@ fn close_early_currency_up_user_gains() {
     s.env.ledger().set_timestamp(s.env.ledger().timestamp() + 10);
     set_spot(&s, 5_940_000_000_000); // +8 % : le pool perd, la PME sort avec son gain moins le spread
 
-    let rate = exit_rate(&s, Side::BuyCurrency, MATURITY_IN - 10);
-    let pnl = hedge::pnl(&s.env, Side::BuyCurrency, NOTIONAL, HEDGE_LOCKED, rate, HEDGE_MARGIN);
+    let (_, _, pnl) = exit_terms(&s, id, MATURITY_IN - 10);
     assert!(pnl > 0);
     let paid = s.pool.close_early(&id);
     assert_closed_early(&s, id, paid, HEDGE_MARGIN + pnl, -pnl);
@@ -2423,8 +2508,7 @@ fn close_early_sell_side_buys_back() {
     s.env.ledger().set_timestamp(s.env.ledger().timestamp() + 10);
     set_spot(&s, 5_060_000_000_000); // −8 % : l'exportateur gagne
 
-    let rate = exit_rate(&s, Side::SellCurrency, MATURITY_IN - 10);
-    let pnl = hedge::pnl(&s.env, Side::SellCurrency, NOTIONAL, s.pool.get_hedge(&id).unwrap().locked_rate, rate, s.pool.get_hedge(&id).unwrap().margin);
+    let (_, _, pnl) = exit_terms(&s, id, MATURITY_IN - 10);
     assert!(pnl > 0);
     let margin = s.pool.get_hedge(&id).unwrap().margin;
     let paid = s.pool.close_early(&id);
@@ -2475,11 +2559,10 @@ fn close_early_emits_event() {
     let id = open_funded(&s, Side::BuyCurrency);
     s.env.ledger().set_timestamp(s.env.ledger().timestamp() + 10);
     set_spot(&s, 5_940_000_000_000);
-    let rate = exit_rate(&s, Side::BuyCurrency, MATURITY_IN - 10);
-    let pnl = hedge::pnl(&s.env, Side::BuyCurrency, NOTIONAL, HEDGE_LOCKED, rate, HEDGE_MARGIN);
+    let (rate, fee, pnl) = exit_terms(&s, id, MATURITY_IN - 10);
     s.pool.close_early(&id);
 
-    let expected = hedge::HedgeClosedEarly { hedge_id: id, owner: s.lucia.clone(), close_rate: rate, pnl, payout: HEDGE_MARGIN + pnl };
+    let expected = hedge::HedgeClosedEarly { hedge_id: id, owner: s.lucia.clone(), close_rate: rate, fee, pnl, payout: HEDGE_MARGIN + pnl };
     let events = s.env.events().all().filter_by_contract(&s.pool.address);
     assert_eq!(events.events().last(), Some(&expected.to_xdr(&s.env, &s.pool.address)));
 }
@@ -2514,11 +2597,10 @@ fn close_early_uses_rates_frozen_at_open() {
     let id = open_funded(&s, Side::BuyCurrency);
     s.env.ledger().set_timestamp(s.env.ledger().timestamp() + 10);
     set_spot(&s, SPOT_0);
-    let fair = exit_rate(&s, Side::BuyCurrency, MATURITY_IN - 10);
+    let (_, _, pnl) = exit_terms(&s, id, MATURITY_IN - 10);
     // attaque : taux du peso de 7 % à 100 %, spread à 0
     s.pool.set_rate(&Symbol::new(&s.env, "MXN"), &10_000);
     s.pool.set_spread(&0);
-    let pnl = hedge::pnl(&s.env, Side::BuyCurrency, NOTIONAL, HEDGE_LOCKED, fair, HEDGE_MARGIN);
     assert!(pnl < 0, "cours inchangé : la sortie coûte les spreads, aucun gain");
     let paid = s.pool.close_early(&id);
     assert_closed_early(&s, id, paid, HEDGE_MARGIN + pnl, -pnl);
@@ -2600,4 +2682,301 @@ fn owner_reserved_back_to_zero_after_settle_and_pay() {
     at_maturity(&s, SWAP_PRICE);
     s.pool.settle_and_pay(&id, &SWAP_COST, &pay_deadline(&s));
     assert_eq!(s.pool.owner_reserved(&s.lucia), 0);
+}
+
+
+// ---- Correctifs d'audit (avant envoi à 57 Blockchain) ----
+
+mod audit_fixes {
+    use super::*;
+    use crate::admin::{AdminError, UPGRADE_DELAY_SECS};
+    use crate::hedge::TradingRules;
+    use soroban_sdk::BytesN;
+
+    /// Mercredi 25 novembre 2026, 12 h UTC : marché ouvert.
+    const WED: u64 = 1_795_608_000;
+
+    /// Règles par défaut (le setup commun les assouplit), un mercredi, cours frais.
+    fn strict(s: &Setup) {
+        s.pool.set_trading_rules(&TradingRules::DEFAULT);
+        s.env.ledger().set_timestamp(WED);
+        set_spot(s, SPOT_0);
+    }
+
+    fn open_days(s: &Setup, days: u64) -> u64 {
+        s.pool.open_hedge(&s.lucia, &s.supplier, &Symbol::new(&s.env, "MXN"), &Side::BuyCurrency, &NOTIONAL, &(days * 86_400), &1000, &None)
+    }
+
+    fn advance(s: &Setup, secs: u64) {
+        s.env.ledger().set_timestamp(s.env.ledger().timestamp() + secs);
+    }
+
+    // -- TM-01 : mise à jour du code en deux temps --
+
+    #[test]
+    fn upgrade_needs_announcement_delay_and_same_hash() {
+        let s = setup();
+        let h = BytesN::from_array(&s.env, &[7u8; 32]);
+        let other = BytesN::from_array(&s.env, &[8u8; 32]);
+        let err = |c: AdminError| Err(Ok(contract_err(c as u32)));
+        assert_eq!(s.pool.try_upgrade(&h), err(AdminError::NoPendingUpgrade));
+
+        s.pool.propose_upgrade(&h);
+        let ready_at = s.env.ledger().timestamp() + UPGRADE_DELAY_SECS;
+        assert_eq!(
+            s.env.events().all().filter_by_contract(&s.pool.address).events().last(),
+            Some(&crate::admin::UpgradeProposed { new_wasm_hash: h.clone(), ready_at }.to_xdr(&s.env, &s.pool.address))
+        );
+        assert_eq!(s.pool.pending_upgrade(), Some(crate::admin::PendingUpgrade { wasm_hash: h.clone(), ready_at }));
+        assert_eq!(s.pool.try_upgrade(&h), err(AdminError::UpgradeNotReady));
+        s.env.ledger().set_timestamp(ready_at - 1);
+        assert_eq!(s.pool.try_upgrade(&h), err(AdminError::UpgradeNotReady));
+        s.env.ledger().set_timestamp(ready_at);
+        assert_eq!(s.pool.try_upgrade(&other), err(AdminError::UpgradeHashMismatch));
+        // délai écoulé, bon hash : les contrôles passent (le WASM n'est pas téléversé ici : erreur de l'hôte)
+        let r = s.pool.try_upgrade(&h).err().expect("WASM absent : échec de l'hôte");
+        for c in [AdminError::NoPendingUpgrade, AdminError::UpgradeNotReady, AdminError::UpgradeHashMismatch] {
+            assert_ne!(r, Ok(contract_err(c as u32)));
+        }
+    }
+
+    #[test]
+    fn upgrade_delay_is_48_hours_in_production() {
+        if !cfg!(feature = "demo") {
+            assert_eq!(UPGRADE_DELAY_SECS, 172_800);
+        } else {
+            assert_eq!(UPGRADE_DELAY_SECS, 300);
+        }
+    }
+
+    #[test]
+    fn guardian_can_veto_an_upgrade_stranger_cannot() {
+        let s = setup();
+        let guardian = Address::generate(&s.env);
+        let stranger = Address::generate(&s.env);
+        s.pool.set_guardian(&guardian);
+        let h = BytesN::from_array(&s.env, &[7u8; 32]);
+        s.pool.propose_upgrade(&h);
+        assert_eq!(s.pool.try_cancel_upgrade(&stranger), Err(Ok(contract_err(AdminError::NotAdminOrGuardian as u32))));
+        s.pool.cancel_upgrade(&guardian);
+        assert_eq!(s.env.auths()[0].0, guardian);
+        assert_eq!(s.pool.pending_upgrade(), None);
+        advance(&s, UPGRADE_DELAY_SECS);
+        assert_eq!(s.pool.try_upgrade(&h), Err(Ok(contract_err(AdminError::NoPendingUpgrade as u32))));
+        assert_eq!(s.pool.try_cancel_upgrade(&s.admin), Err(Ok(contract_err(AdminError::NoPendingUpgrade as u32))));
+    }
+
+    #[test]
+    fn only_admin_proposes_an_upgrade() {
+        let s = setup();
+        let guardian = Address::generate(&s.env);
+        s.pool.set_guardian(&guardian);
+        let h = BytesN::from_array(&s.env, &[7u8; 32]);
+        s.env.mock_auths(&[MockAuth {
+            address: &guardian,
+            invoke: &MockAuthInvoke { contract: &s.pool.address, fn_name: "propose_upgrade", args: (h.clone(),).into_val(&s.env), sub_invokes: &[] },
+        }]);
+        assert!(s.pool.try_propose_upgrade(&h).is_err());
+    }
+
+    // -- TM-18 : réglages du déploiement --
+
+    #[soroban_sdk::contract]
+    struct SixDecimalsToken;
+    #[soroban_sdk::contractimpl]
+    impl SixDecimalsToken {
+        pub fn decimals(_env: Env) -> u32 {
+            6
+        }
+    }
+
+    #[test]
+    fn constructor_checks_usdc_decimals_and_spread() {
+        let env = Env::default();
+        let admin = Address::generate(&env);
+        let oracle = env.register(MockOracle, (&admin,));
+        let bad_usdc = env.register(SixDecimalsToken, ());
+        let usdc = env.register_stellar_asset_contract_v2(admin.clone()).address();
+        let deploy = |u: &Address, spread: u32| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                env.register(Pool, (&admin, u, &oracle, spread));
+            }))
+        };
+        assert!(deploy(&bad_usdc, 50).is_err(), "USDC sans 7 décimales refusé (406)");
+        assert!(deploy(&usdc, 501).is_err(), "spread au-delà de 5 % refusé (311)");
+        let pool = env.register(Pool, (&admin, &usdc, &oracle, 500u32));
+        let c = PoolClient::new(&env, &pool);
+        assert_eq!((c.usdc(), c.oracle()), (usdc, oracle));
+    }
+
+    // -- TM-03 : durée minimale, détention minimale --
+
+    #[test]
+    fn default_rules_are_prudent() {
+        let s = setup();
+        s.pool.set_trading_rules(&TradingRules::DEFAULT);
+        assert_eq!(
+            s.pool.trading_rules(),
+            TradingRules { min_duration_secs: 86_400, min_hold_secs: 3_600, market_hours: true }
+        );
+    }
+
+    #[test]
+    fn hedge_shorter_than_a_day_is_refused() {
+        let s = setup();
+        fund_pool(&s);
+        strict(&s);
+        let mxn = Symbol::new(&s.env, "MXN");
+        assert_eq!(
+            s.pool.try_open_hedge(&s.lucia, &s.supplier, &mxn, &Side::BuyCurrency, &NOTIONAL, &86_399, &1000, &None),
+            Err(Ok(contract_err(HedgeError::HedgeTooShort as u32)))
+        );
+        open_days(&s, 1);
+    }
+
+    #[test]
+    fn early_close_needs_one_hour_of_holding() {
+        let s = setup();
+        fund_pool(&s);
+        strict(&s);
+        let id = open_days(&s, 30);
+        advance(&s, 3_599);
+        set_spot(&s, SPOT_0);
+        assert_eq!(s.pool.try_close_early(&id), Err(Ok(contract_err(HedgeError::HoldTooShort as u32))));
+        advance(&s, 1);
+        set_spot(&s, SPOT_0);
+        s.pool.close_early(&id);
+    }
+
+    #[test]
+    fn trading_rules_bounds_and_admin_only() {
+        let s = setup();
+        let year = crate::pricing::SECS_PER_YEAR;
+        let bad = TradingRules { min_duration_secs: year + 1, min_hold_secs: 0, market_hours: true };
+        assert_eq!(s.pool.try_set_trading_rules(&bad), Err(Ok(contract_err(HedgeError::InvalidLimit as u32))));
+        let r = TradingRules { min_duration_secs: 7 * 86_400, min_hold_secs: 600, market_hours: false };
+        s.pool.set_trading_rules(&r);
+        assert_eq!(s.env.auths()[0].0, s.admin);
+        assert_eq!(s.pool.trading_rules(), r);
+    }
+
+    // -- TM-04 : marché fermé le week-end --
+
+    #[test]
+    fn market_closed_window_is_friday_21h_to_sunday_22h_utc() {
+        use crate::pricing::market_closed;
+        let fri = WED + 2 * 86_400; // vendredi 12 h
+        assert!(!market_closed(WED));
+        assert!(!market_closed(fri + 9 * 3_600 - 1)); // vendredi 20:59:59
+        assert!(market_closed(fri + 9 * 3_600)); // vendredi 21:00
+        assert!(market_closed(fri + 86_400)); // samedi midi
+        assert!(market_closed(fri + 2 * 86_400 + 10 * 3_600 - 1)); // dimanche 21:59:59
+        assert!(!market_closed(fri + 2 * 86_400 + 10 * 3_600)); // dimanche 22:00
+        assert!(!market_closed(fri + 3 * 86_400)); // lundi midi
+        // samedi 28 novembre 2026, jour du constat sur Reflector testnet
+        assert!(market_closed(1_795_873_935));
+    }
+
+    #[test]
+    fn weekend_refuses_quote_open_and_early_close_not_settle() {
+        let s = setup();
+        fund_pool(&s);
+        strict(&s);
+        let mxn = Symbol::new(&s.env, "MXN");
+        let id = open_days(&s, 2); // échéance vendredi midi
+        advance(&s, 2 * 86_400);
+        set_spot(&s, SPOT_0); // cours à l'échéance
+        // vendredi 21 h 30 : cours « frais » republié, marché fermé
+        advance(&s, 9 * 3_600 + 1_800);
+        set_spot(&s, SPOT_0);
+        let closed = contract_err(PricingError::MarketClosed as u32);
+        assert_eq!(s.pool.try_quote(&mxn, &Side::BuyCurrency, &NOTIONAL, &(30 * 86_400), &1000).err(), Some(Ok(closed)));
+        assert_eq!(
+            s.pool.try_open_hedge(&s.lucia, &s.supplier, &mxn, &Side::BuyCurrency, &NOTIONAL, &(30 * 86_400), &1000, &None).err(),
+            Some(Ok(closed))
+        );
+        // le règlement d'une couverture échue reste possible (cours d'échéance, pas cours du moment)
+        s.pool.settle(&id);
+        // l'admin peut couper la règle (démo sur mock-oracle)
+        s.pool.set_trading_rules(&TradingRules { market_hours: false, ..TradingRules::DEFAULT });
+        s.pool.quote(&mxn, &Side::BuyCurrency, &NOTIONAL, &(30 * 86_400), &1000);
+    }
+
+    // -- TM-46 : cours aberrant --
+
+    /// Cours `price` publié toutes les 5 min pendant 30 min, jusqu'à maintenant.
+    fn steady_history(s: &Setup, price: i128) {
+        for _ in 0..7 {
+            advance(s, 300);
+            set_spot(s, price);
+        }
+    }
+
+    #[test]
+    fn aberrant_spot_blocks_quote_open_and_early_close_until_the_window_catches_up() {
+        let s = setup();
+        fund_pool(&s);
+        strict(&s);
+        steady_history(&s, SPOT_0);
+        let id = open_days(&s, 30);
+        advance(&s, 3_600); // détention minimale
+        steady_history(&s, SPOT_0);
+        let mxn = Symbol::new(&s.env, "MXN");
+        // un relevé à +5 % : la PME aurait encaissé tout le plafond d'un coup
+        advance(&s, 300);
+        set_spot(&s, SPOT_0 * 105 / 100);
+        let deviates = contract_err(PricingError::SpotDeviates as u32);
+        assert_eq!(s.pool.try_close_early(&id).err(), Some(Ok(deviates)));
+        assert_eq!(s.pool.try_quote(&mxn, &Side::BuyCurrency, &NOTIONAL, &(30 * 86_400), &1000).err(), Some(Ok(deviates)));
+        // 2 % pile : accepté
+        set_spot(&s, SPOT_0 * 102 / 100);
+        s.pool.quote(&mxn, &Side::BuyCurrency, &NOTIONAL, &(30 * 86_400), &1000);
+        // si le saut dure, la fenêtre rattrape en ~15 min : la sortie redevient possible
+        steady_history(&s, SPOT_0 * 105 / 100);
+        s.pool.close_early(&id);
+    }
+
+    // -- TM-15 : frais de sortie jamais absorbés par le plafond --
+
+    #[test]
+    fn early_close_beyond_the_cap_still_pays_the_exit_fee() {
+        let s = setup();
+        let id = open_funded(&s, Side::BuyCurrency);
+        let h = s.pool.get_hedge(&id).unwrap();
+        advance(&s, 10);
+        set_spot(&s, SPOT_0 * 120 / 100); // +20 % : bien au-delà du plafond de 10 %
+        let (_, fee, net) = exit_terms(&s, id, MATURITY_IN - 10);
+        assert!(fee > 0);
+        assert_eq!(net, h.margin - fee);
+        let before = s.usdc.balance(&s.lucia);
+        let paid = s.pool.close_early(&id);
+        assert_eq!(paid, 2 * h.margin - fee, "avant le correctif : 2 × marge pile");
+        assert_eq!(s.usdc.balance(&s.lucia), before + paid);
+    }
+
+    #[test]
+    fn early_close_loss_never_exceeds_the_margin() {
+        let s = setup();
+        let id = open_funded(&s, Side::BuyCurrency);
+        advance(&s, 10);
+        set_spot(&s, SPOT_0 * 80 / 100);
+        assert_eq!(s.pool.close_early(&id), 0);
+    }
+
+    // -- settle_and_pay : routeur qui rend moins que promis --
+
+    #[test]
+    fn settle_and_pay_refuses_a_short_changing_router() {
+        let s = setup();
+        let id = open_funded(&s, Side::BuyCurrency);
+        let (mxn_token, router) = payment_route(&s);
+        mock_soroswap::MockRouterClient::new(&s.env, &router).set_short(&true);
+        at_maturity(&s, SWAP_PRICE);
+        assert_eq!(
+            s.pool.try_settle_and_pay(&id, &SWAP_COST, &pay_deadline(&s)),
+            Err(Ok(contract_err(HedgeError::SwapMismatch as u32)))
+        );
+        assert_eq!(mxn_token.balance(&s.supplier), 0);
+        assert!(!s.pool.get_hedge(&id).unwrap().settled);
+    }
 }

@@ -70,6 +70,13 @@ pub enum PricingError {
     /// Dépassement de capacité dans un calcul de prix (`to_usdc`, `margin_for`, taux forward) :
     /// montant ou cours hors de toute plage réaliste. Un code plutôt qu'une panique sans numéro.
     Overflow = 313,
+    /// Dernier cours à plus de `TWAP_BAND_BPS` de la médiane des cours des ~30 dernières minutes : cours aberrant
+    /// ou saut brutal. Devis, ouverture et clôture anticipée refusés jusqu'à ce que la fenêtre rattrape (faille TM-46).
+    SpotDeviates = 314,
+    /// Marché des changes fermé (du vendredi 21 h au dimanche 22 h UTC) : l'oracle republie le cours de clôture avec
+    /// un horodatage neuf, il paraît frais mais ne l'est pas (faille TM-04, constaté sur Reflector testnet le
+    /// 28/11/2026). Devis, ouverture et clôture anticipée refusés ; réglage `set_trading_rules`.
+    MarketClosed = 315,
 }
 
 // ---- client SEP-40 (Reflector FX et mock-oracle) ----
@@ -86,6 +93,12 @@ pub const MAX_FIXING_AGE_SECS: u64 = 900;
 
 /// Fenêtre de rattrapage après l'échéance : passé ce délai sans cours utilisable, le cours est constaté absent.
 pub const FIXING_GRACE_SECS: u64 = 3_600;
+
+/// Au-delà de `maturity + FIXING_READ_LIMIT_SECS`, l'oracle n'est plus lu : sans cours figé, le cours est absent.
+/// Reflector garde environ 24 h d'historique (vérifié sur testnet le 28/11/2026) et l'oublie relevé par relevé :
+/// lire plus tard donnerait un cours différent selon l'heure de l'appel (moyenne partielle, puis cours unique, puis
+/// cours de l'heure suivante), et celui qui règle choisirait son cours. Le robot fige le cours bien avant.
+pub const FIXING_READ_LIMIT_SECS: u64 = 23 * 3_600;
 
 /// Pas de recherche du premier cours après l'échéance : la résolution de Reflector.
 const FIXING_STEP_SECS: u64 = 300;
@@ -118,6 +131,8 @@ pub struct OpenRates {
     pub r_usd: u32,
     pub r_dev: u32,
     pub spread: u32,
+    /// Heure d'ouverture (timestamp du ledger), pour la durée minimale de détention avant `close_early`.
+    pub opened_at: u64,
 }
 
 /// Année de 365 jours (convention ACT/365 simplifiée) : t = durée / SECS_PER_YEAR.
@@ -208,11 +223,16 @@ pub(crate) fn set_min_cap(env: &Env, currency: &Symbol, cap_bps: u32) {
     MinCapSet { currency: currency.clone(), cap_bps }.publish(env);
 }
 
-pub(crate) fn set_spread(env: &Env, spread_bps: u32) {
-    crate::admin(env).require_auth();
+/// Refuse un spread au-delà de `MAX_SPREAD_BPS` (aussi appelé par le constructeur).
+pub(crate) fn check_spread(env: &Env, spread_bps: u32) {
     if spread_bps > MAX_SPREAD_BPS {
         panic_with_error!(env, PricingError::SpreadTooHigh);
     }
+}
+
+pub(crate) fn set_spread(env: &Env, spread_bps: u32) {
+    crate::admin(env).require_auth();
+    check_spread(env, spread_bps);
     env.storage().instance().set(&DataKey::SpreadBps, &spread_bps);
     SpreadSet { spread_bps }.publish(env);
 }
@@ -235,7 +255,58 @@ pub(crate) fn spot(env: &Env, currency: &Symbol) -> i128 {
     if age > MAX_PRICE_AGE_SECS {
         panic_with_error!(env, PricingError::StalePrice);
     }
+    if crate::hedge::trading_rules(env).market_hours && market_closed(env.ledger().timestamp()) {
+        panic_with_error!(env, PricingError::MarketClosed);
+    }
+    check_spot_deviation(env, &OracleClient::new(env, &oracle), &Asset::Other(currency.clone()), &data);
     data.price
+}
+
+/// Marché des changes fermé : du vendredi 21 h au dimanche 22 h UTC. Fenêtre prudente qui couvre l'heure d'été et
+/// l'heure d'hiver (fermeture à 21 h ou 22 h UTC le vendredi, réouverture à 21 h ou 22 h UTC le dimanche). Les jours
+/// fériés ne sont pas couverts.
+pub fn market_closed(ts: u64) -> bool {
+    // 1er janvier 1970 = jeudi : (jours + 4) % 7 donne 0 = dimanche … 6 = samedi
+    let weekday = (ts / 86_400 + 4) % 7;
+    let secs = ts % 86_400;
+    match weekday {
+        5 => secs >= 21 * 3_600,
+        6 => true,
+        0 => secs < 22 * 3_600,
+        _ => false,
+    }
+}
+
+/// Garde contre un cours aberrant (faille TM-46) : compare le dernier cours à la médiane des relevés des ~30 minutes
+/// qui le précèdent (mêmes pas, même validité et même borne que le fixing en moyenne). Moins de `TWAP_MIN_SAMPLES`
+/// relevés (historique trop court) : pas de contrôle. Refus `SpotDeviates` (314) au-delà de `TWAP_BAND_BPS`.
+fn check_spot_deviation(env: &Env, client: &OracleClient, asset: &Asset, last: &PriceData) {
+    let mut prices = [0i128; TWAP_SAMPLES];
+    prices[0] = last.price;
+    let mut n = 1usize;
+    for k in 1..TWAP_SAMPLES {
+        let Some(ts) = last.timestamp.checked_sub(k as u64 * FIXING_STEP_SECS) else { break };
+        // relevé illisible (oracle sans historique, appel en échec) : compté comme absent
+        if let Ok(Ok(Some(d))) = client.try_price(asset, &ts) {
+            if d.price > 0 && d.timestamp <= ts && ts - d.timestamp <= MAX_FIXING_AGE_SECS {
+                prices[n] = d.price;
+                n += 1;
+            }
+        }
+    }
+    if n < TWAP_MIN_SAMPLES {
+        return;
+    }
+    let p = &mut prices[..n];
+    p.sort_unstable();
+    let median = p[(n - 1) / 2];
+    let band = median
+        .checked_mul(TWAP_BAND_BPS)
+        .unwrap_or_else(|| panic_with_error!(env, PricingError::Overflow))
+        / 10_000;
+    if (last.price - median).abs() > band {
+        panic_with_error!(env, PricingError::SpotDeviates);
+    }
 }
 
 // ---- cours d'échéance (lot B1) ----
@@ -306,7 +377,8 @@ fn read_twap(env: &Env, client: &OracleClient, asset: &Asset, maturity: u64) -> 
     Twap::Price(sum / kept)
 }
 
-/// Lecture seule (rien n'est écrit), dans l'ordre :
+/// Lecture seule (rien n'est écrit). Plus de `FIXING_READ_LIMIT_SECS` après l'échéance : `Missing`, sans lire
+/// l'oracle. Sinon, dans l'ordre :
 /// 0. la moyenne de la fenêtre de ~30 min qui se termine à l'échéance (`read_twap`), si au moins
 ///    `TWAP_MIN_SAMPLES` relevés y sont valides. Si la fenêtre a assez de relevés mais trop sont hors de
 ///    la borne, aucun fixing : `Pending`, puis `Missing` (règlement de secours) ;
@@ -323,6 +395,10 @@ pub(crate) fn read_fixing(env: &Env, currency: &Symbol, maturity: u64) -> Fixing
     let asset = Asset::Other(currency.clone());
     let now = env.ledger().timestamp();
     let deadline = maturity.saturating_add(FIXING_GRACE_SECS);
+    // trop tard pour lire l'oracle sans que le résultat dépende de l'heure de l'appel
+    if now > maturity.saturating_add(FIXING_READ_LIMIT_SECS) {
+        return FixingRead::Missing;
+    }
 
     if maturity <= now {
         match read_twap(env, &client, &asset, maturity) {
@@ -446,6 +522,7 @@ fn current_rates(env: &Env, currency: &Symbol) -> OpenRates {
         r_usd: rate(env, &Symbol::new(env, "USD")) as u32,
         r_dev: rate(env, currency) as u32,
         spread: env.storage().instance().get(&DataKey::SpreadBps).unwrap(),
+        opened_at: env.ledger().timestamp(),
     }
 }
 
@@ -471,11 +548,11 @@ fn forward_with(env: &Env, currency: &Symbol, side: Side, duration_secs: u64, r:
 /// Fige les taux et le spread en vigueur pour la couverture `hedge_id` (appelé à l'ouverture).
 /// Faille 1 de la revue : la sortie anticipée calculée aux taux du moment permettait à celui qui tient
 /// la clé des taux d'ouvrir, de changer un taux, puis de sortir avec deux fois sa marge.
-pub(crate) fn lock_open_rates(env: &Env, hedge_id: u64, currency: &Symbol, ttl_threshold: u32, ttl_extend_to: u32) {
+pub(crate) fn lock_open_rates(env: &Env, hedge_id: u64, currency: &Symbol, ttl_extend_to: u32) {
     let key = PricingKey::OpenRates(hedge_id);
     let s = env.storage().persistent();
     s.set(&key, &current_rates(env, currency));
-    s.extend_ttl(&key, ttl_threshold, ttl_extend_to);
+    s.extend_ttl(&key, ttl_extend_to, ttl_extend_to);
 }
 
 /// Taux figés à l'ouverture d'une couverture, s'ils existent.
@@ -483,12 +560,15 @@ pub(crate) fn open_rates(env: &Env, hedge_id: u64) -> Option<OpenRates> {
     env.storage().persistent().get(&PricingKey::OpenRates(hedge_id))
 }
 
-/// Taux de sortie anticipée : forward au spot du jour, mais avec les taux et le spread **figés à
-/// l'ouverture** (un changement de taux après l'ouverture ne change pas la sortie). Couverture
-/// ouverte avant ce changement (pas de taux figés) : taux du moment, comme avant.
-pub(crate) fn exit_rate(env: &Env, hedge_id: u64, currency: &Symbol, side: Side, remaining_secs: u64) -> i128 {
+/// Sortie anticipée : forward **sans spread** au spot du jour pour la durée restante, avec les taux **figés à
+/// l'ouverture** (un changement de taux après l'ouverture ne change pas la sortie), et le spread figé à l'ouverture,
+/// prélevé à part comme frais de sortie (`hedge::close_early`) pour qu'il ne soit jamais absorbé par le plafond
+/// (faille TM-15). Couverture ouverte avant ce changement (pas de taux figés) : taux et spread du moment.
+/// Retourne (forward sans spread, spread en bps).
+pub(crate) fn exit_quote(env: &Env, hedge_id: u64, currency: &Symbol, remaining_secs: u64) -> (i128, u32) {
     let r = open_rates(env, hedge_id).unwrap_or_else(|| current_rates(env, currency));
-    forward_with(env, currency, side, remaining_secs, &r)
+    let mid = OpenRates { spread: 0, ..r.clone() };
+    (forward_with(env, currency, Side::BuyCurrency, remaining_secs, &mid), r.spread)
 }
 
 /// Efface les taux figés d'une couverture close.

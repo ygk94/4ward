@@ -75,6 +75,7 @@ fn world<'a>() -> World<'a> {
     let usdc_id = env.register_stellar_asset_contract_v2(admin.clone()).address();
     let oracle_id = env.register(MockOracle, (&admin,));
     let pool_id = env.register(Pool, (&admin, &usdc_id, &oracle_id, 0u32));
+    crate::hedge::relax_rules_for_tests(&env, &pool_id);
     PoolClient::new(&env, &pool_id).set_senior_deposits_open(&true); // fermés par défaut (B5)
     let pool = PoolClient::new(&env, &pool_id);
     pool.set_rate(&Symbol::new(&env, "USD"), &0);
@@ -387,18 +388,22 @@ fn w_pause_blocks_entries_not_exits() {
         E_PAUSED,
     );
 
-    // Sorties sous pause : clôture anticipée, règlement, retraits junior et senior.
+    // Sous pause : clôture anticipée refusée (TM-46) ; règlement, retraits junior et senior ouverts.
     w.advance(10 * DAY);
-    w.pool.close_early(&b);
+    assert_err(w.pool.try_close_early(&b), E_PAUSED);
     w.settle_at(a, "MXN", px(6, 2)); // +20 % : perte du pool = marge 500
     w.assert_state();
     let owed = w.pool.senior_balance(&s);
     assert_eq!(w.pool.withdraw_senior(&s, &s_shares), owed);
-    w.pool.withdraw(&j, &w.pool.lp_shares(&j));
+    // b encore ouverte : le junior sort en partie (le plancher de parts garde le reste, B6)
+    w.pool.withdraw(&j, &(w.pool.lp_shares(&j) / 2));
     w.assert_state();
 
     w.pool.unpause();
     w.pool.deposit_lp(&lp, &(1_000 * USDC));
+    w.pool.close_early(&b);
+    w.pool.withdraw(&j, &w.pool.lp_shares(&j));
+    w.assert_state();
 }
 
 /// B9 × vault : un LP retiré de la liste blanche ne dépose plus mais récupère tout.

@@ -22,8 +22,9 @@
 | Test encore ignoré | Pourquoi |
 |---|---|
 | `attack::deposit_refused_between_maturity_and_settle` | FUTUR, lot B3 (Lancelot). Son constat `constat_deposit_between_maturity_and_settle_captures_half_the_gain` est à supprimer en même temps |
-| `platform::ttl_120_day_hedge_entries_live_until_settlement_deadline` | Moitié couverture de B9 (Clément) : durée de conservation alignée sur l'échéance |
 | `mutants::senior_served_in_full_after_120_days_saturated` | Décision D1 (`docs/decisions-contrat.md`) : pas de provision d'intérêts dans la capacité pour l'instant |
+
+Depuis les correctifs d'audit (28/11), `platform::ttl_120_day_hedge_entries_live_until_settlement_deadline` est actif (durée de conservation alignée sur l'échéance), les aides de test posent des règles de négociation assouplies (`hedge::relax_rules_for_tests` : sans durée minimale, sans détention minimale, sans heures de marché) et les valeurs par défaut sont testées dans `test::audit_fixes`.
 
 Constat encore actif, à supprimer avec son lot : `platform::events_senior_interest_has_no_event_today` (événement d'intérêts senior, non prévu). Le constat B4 est devenu `platform::transfer_settle_to_frozen_owner_credits_claimable_and_frees_reserve` (le règlement vers une PME gelée réussit et crédite ; seul `claim_for` échoue jusqu'au dégel).
 

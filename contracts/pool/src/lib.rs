@@ -127,8 +127,11 @@ pub struct Pool;
 
 #[contractimpl]
 impl Pool {
+    /// Refuse un oracle sans 14 décimales (403), un USDC sans 7 décimales (406), un spread au-delà de 5 % (311).
     pub fn __constructor(env: Env, admin: Address, usdc: Address, oracle: Address, spread_bps: u32) {
         admin::check_oracle_decimals(&env, &oracle);
+        admin::check_usdc_decimals(&env, &usdc);
+        pricing::check_spread(&env, spread_bps);
         let s = env.storage().instance();
         s.set(&DataKey::Admin, &admin);
         s.set(&DataKey::Usdc, &usdc);
@@ -305,6 +308,16 @@ impl Pool {
         hedge::set_limits(&env, max_hedge_notional, max_duration_secs, max_open_per_sme)
     }
 
+    /// Admin : règles de négociation (durée minimale, détention minimale avant `close_early`, heures de marché).
+    pub fn set_trading_rules(env: Env, rules: hedge::TradingRules) {
+        hedge::set_trading_rules(&env, &rules)
+    }
+
+    /// Règles de négociation en vigueur (valeurs prudentes par défaut : 1 jour, 1 h, heures de marché).
+    pub fn trading_rules(env: Env) -> hedge::TradingRules {
+        hedge::trading_rules(&env)
+    }
+
     pub fn pilot_limits(env: Env) -> PilotLimits {
         let limits = hedge::limits(&env);
         PilotLimits {
@@ -384,6 +397,8 @@ impl Pool {
     /// Tout ou rien. Refus : 216 (pas de route pour la devise), 218 (déjà payé), 219 (couverture SellCurrency).
     /// Retourne l'USDC dépensé dans l'échange. Possible en pause.
     pub fn settle_and_pay(env: Env, hedge_id: u64, max_usdc: i128, deadline: u64) -> i128 {
+        // appel à un routeur externe : la pause le bloque, `settle` reste ouvert
+        admin::require_not_paused(&env);
         hedge::settle_and_pay(&env, hedge_id, max_usdc, deadline)
     }
 
@@ -416,9 +431,12 @@ impl Pool {
         hedge::total_claimable(&env)
     }
 
-    /// Propriétaire seul, avant l'échéance : clôture au prix du marché (forward du jour pour la durée restante,
-    /// spread inclus). Le perdant paie. Retourne le montant USDC versé au propriétaire.
+    /// Propriétaire seul, avant l'échéance, hors pause, après la détention minimale : clôture au prix du marché
+    /// (forward du jour sans spread, taux figés à l'ouverture), frais de sortie après la borne. Le perdant paie.
+    /// Retourne le montant USDC versé au propriétaire.
     pub fn close_early(env: Env, hedge_id: u64) -> i128 {
+        // exerce une option au cours du moment : un cours aberrant ne doit pas pouvoir être encaissé (TM-46)
+        admin::require_not_paused(&env);
         hedge::close_early(&env, hedge_id)
     }
 
@@ -487,9 +505,34 @@ impl Pool {
         admin::paused(&env)
     }
 
-    /// Admin : remplace le code WASM (hash déjà téléversé), adresse et données inchangées.
+    /// Admin : annonce une mise à jour du code, applicable après `UPGRADE_DELAY_SECS` (48 h ; 5 min en démo).
+    pub fn propose_upgrade(env: Env, new_wasm_hash: BytesN<32>) {
+        admin::propose_upgrade(&env, &new_wasm_hash)
+    }
+
+    /// Admin ou garde (`caller` signe) : annule la mise à jour annoncée.
+    pub fn cancel_upgrade(env: Env, caller: Address) {
+        admin::cancel_upgrade(&env, &caller)
+    }
+
+    /// Mise à jour annoncée (hash et date d'application), s'il y en a une.
+    pub fn pending_upgrade(env: Env) -> Option<admin::PendingUpgrade> {
+        admin::pending_upgrade(&env)
+    }
+
+    /// Admin : applique la mise à jour annoncée (même hash, délai écoulé). WASM remplacé, adresse et données inchangées.
     pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) {
         admin::upgrade(&env, &new_wasm_hash)
+    }
+
+    /// Adresse de l'USDC, fixée au déploiement (pour vérifier le déploiement sans lire le stockage brut).
+    pub fn usdc(env: Env) -> Address {
+        env.storage().instance().get(&DataKey::Usdc).unwrap()
+    }
+
+    /// Adresse de l'oracle, fixée au déploiement.
+    pub fn oracle(env: Env) -> Address {
+        env.storage().instance().get(&DataKey::Oracle).unwrap()
     }
 }
 

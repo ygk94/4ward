@@ -11,9 +11,10 @@
 //! claim / claim_for : versent au propriétaire tout son solde réclamable (claim : signé par lui ; claim_for : sans
 //!        signature, pour le robot). Le règlement ne dépend ainsi jamais du compte de la PME : une ligne USDC supprimée
 //!        ou un compte bloqué n'empêche pas de régler, et ne retarde que son propre versement.
-//! close_early : avant l'échéance, le propriétaire seul. Clôture au prix du marché : taux de sortie = forward du jour
-//!        pour la durée restante, dans le sens inverse (spread contre l'utilisateur, comme à l'ouverture : c'est le
-//!        frais de sortie) ; même P&L borné, même versement que settle. Le perdant paie, le pool libère sa réserve.
+//! close_early : avant l'échéance, le propriétaire seul, pas pendant la pause, pas avant `min_hold_secs` de détention.
+//!        Clôture au prix du marché : forward du jour sans spread pour la durée restante, avec les taux figés à
+//!        l'ouverture ; P&L borné à ±marge, puis frais de sortie (le spread figé à l'ouverture) prélevés après la
+//!        borne, pour qu'ils ne soient jamais absorbés par le plafond. Le perdant paie, le pool libère sa réserve.
 //! record_fixing : après l'échéance, sans signature, fige le cours d'échéance (pricing::record_fixing) pour que la
 //!        couverture reste réglable après l'oubli de l'historique de l'oracle (~24 h sur Reflector). Pour le robot.
 //! settle_fallback : après l'échéance, admin seul, si aucun cours n'existe ni ne peut plus arriver
@@ -26,7 +27,11 @@
 //! Erreurs : `HedgeError`, codes 200+ (Vault 100+, Pricing 300+, Admin 400+). Les textes de panic! sont effacés dans le WASM :
 //! seul un code d'erreur permet au front d'afficher la bonne raison d'un refus.
 use crate::{pricing, vault, DataKey, Hedge, Side};
-use soroban_sdk::{contractclient, contracterror, contractevent, contracttype, panic_with_error, token, vec, Address, Env, Symbol, Vec};
+use soroban_sdk::auth::{ContractContext, InvokerContractAuthEntry, SubContractInvocation};
+use soroban_sdk::{
+    contractclient, contracterror, contractevent, contracttype, panic_with_error, symbol_short, token, vec, Address, Env,
+    IntoVal, Symbol, Vec,
+};
 
 /// Erreurs de Paiement. Codes 200+ pour ne pas entrer en collision avec Vault (100+) / Pricing.
 /// Ne jamais réutiliser un numéro : ajouter à la suite.
@@ -79,6 +84,41 @@ pub enum HedgeError {
     NotAPayment = 219,
     /// `settle_and_pay` après la date limite signée par la PME (timestamp du ledger, strictement avant). Rien n'est fait.
     DeadlinePassed = 220,
+    /// `open` en dessous de la durée minimale (`TradingRules::min_duration_secs`, 1 jour par défaut) : une couverture
+    /// très courte se règle sur un cours que le marché connaît déjà (faille TM-03).
+    HedgeTooShort = 221,
+    /// `close_early` avant la durée minimale de détention (`TradingRules::min_hold_secs`, 1 h par défaut) : ouvrir
+    /// puis sortir juste après le cours suivant serait un arbitrage de latence (faille TM-03).
+    HoldTooShort = 222,
+    /// `settle_and_pay` : le routeur n'a pas pris ou rendu ce qui était prévu (USDC pris au-delà du devis, ou devise
+    /// reçue différente du notionnel). Rien n'est fait.
+    SwapMismatch = 223,
+}
+
+/// Règles de négociation (admin, `set_trading_rules`). Valeurs par défaut prudentes tant que rien n'est posé.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TradingRules {
+    /// Durée minimale d'une couverture (durée annoncée), en secondes. 0 = sans minimum. Défaut : 1 jour.
+    pub min_duration_secs: u64,
+    /// Détention minimale avant `close_early` (en durée annoncée : × `time_factor` en démo). 0 = sans minimum.
+    /// Défaut : 1 h.
+    pub min_hold_secs: u64,
+    /// Refuser devis, ouvertures et clôtures anticipées marché fermé (week-end). Défaut : oui.
+    pub market_hours: bool,
+}
+
+impl TradingRules {
+    pub const DEFAULT: TradingRules = TradingRules { min_duration_secs: 86_400, min_hold_secs: 3_600, market_hours: true };
+}
+
+/// L'admin a changé les règles de négociation.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TradingRulesSet {
+    pub min_duration_secs: u64,
+    pub min_hold_secs: u64,
+    pub market_hours: bool,
 }
 
 /// Clés de stockage de Paiement (à part de `DataKey`, partagé).
@@ -102,6 +142,8 @@ enum HedgeKey {
     Route(Symbol),
     /// Fournisseur de la couverture payé par `settle_and_pay` (persistent, présent = payé).
     SupplierPaid(u64),
+    /// Règles de négociation (instance) ; absentes = `TradingRules::DEFAULT`.
+    Rules,
 }
 
 /// Route de paiement du fournisseur dans une devise : jeton de la devise (SAC) et routeur Soroswap qui l'échange
@@ -119,6 +161,8 @@ pub struct PaymentRoute {
 #[contractclient(name = "SoroswapRouterClient")]
 pub trait SoroswapRouter {
     fn router_get_amounts_in(env: Env, amount_out: i128, path: Vec<Address>) -> Vec<i128>;
+    /// Paire qui reçoit l'entrée de l'échange (le contrat autorise exactement ce transfert, voir `settle_and_pay`).
+    fn router_pair_for(env: Env, token_a: Address, token_b: Address) -> Address;
     fn swap_tokens_for_exact_tokens(
         env: Env,
         amount_out: i128,
@@ -241,8 +285,8 @@ pub struct HedgeFallbackSettled {
     pub payout: i128,
 }
 
-/// Couverture clôturée avant l'échéance par son propriétaire : taux de sortie (forward du jour pour la durée
-/// restante, spread inclus), P&L de l'utilisateur et montant qui lui a été versé.
+/// Couverture clôturée avant l'échéance par son propriétaire : taux de sortie (forward du jour sans spread pour la
+/// durée restante, taux figés à l'ouverture), frais de sortie, P&L de l'utilisateur frais déduits et montant versé.
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HedgeClosedEarly {
@@ -251,6 +295,7 @@ pub struct HedgeClosedEarly {
     #[topic]
     pub owner: Address,
     pub close_rate: i128,
+    pub fee: i128,
     pub pnl: i128,
     pub payout: i128,
 }
@@ -260,6 +305,18 @@ pub struct HedgeClosedEarly {
 const DAY_IN_LEDGERS: u32 = 17_280;
 const HEDGE_TTL_THRESHOLD: u32 = 30 * DAY_IN_LEDGERS;
 const HEDGE_TTL_EXTEND_TO: u32 = 120 * DAY_IN_LEDGERS;
+/// Durée d'un ledger retenue pour convertir une échéance en TTL (le réseau vise ~5 s ; plus court = TTL plus long).
+const LEDGER_SECS: u64 = 5;
+
+/// TTL (en ledgers) qui garde en vie les entrées d'une couverture jusqu'après son règlement (faille TM-19) :
+/// échéance + fenêtre de lecture du cours + 2 jours de marge, au moins 120 jours, au plus le maximum du réseau.
+pub(crate) fn ttl_until_settled(env: &Env, maturity: u64) -> u32 {
+    let secs = maturity
+        .saturating_sub(env.ledger().timestamp())
+        .saturating_add(pricing::FIXING_READ_LIMIT_SECS + 2 * 86_400);
+    let ledgers = u32::try_from(secs / LEDGER_SECS + 1).unwrap_or(u32::MAX);
+    ledgers.max(HEDGE_TTL_EXTEND_TO).min(env.storage().max_ttl())
+}
 
 pub(crate) fn open(
     env: &Env,
@@ -282,6 +339,9 @@ pub(crate) fn open(
     }
     if duration_secs == 0 {
         panic_with_error!(env, HedgeError::InvalidDuration);
+    }
+    if duration_secs < trading_rules(env).min_duration_secs {
+        panic_with_error!(env, HedgeError::HedgeTooShort);
     }
     pricing::check_cap(env, currency, cap_bps);
     if limits.max_duration_secs.is_some_and(|max| duration_secs > max) {
@@ -332,10 +392,12 @@ pub(crate) fn open(
     let id: u64 = s.get(&DataKey::NextId).unwrap();
     s.set(&DataKey::NextId, &(id + 1));
     let key = DataKey::Hedge(id);
+    let ttl = ttl_until_settled(env, hedge.maturity);
     env.storage().persistent().set(&key, &hedge);
-    env.storage().persistent().extend_ttl(&key, HEDGE_TTL_THRESHOLD, HEDGE_TTL_EXTEND_TO);
+    env.storage().persistent().extend_ttl(&key, ttl, ttl);
     // taux et spread de l'ouverture, pour la sortie anticipée (faille 1 de la revue)
-    pricing::lock_open_rates(env, id, currency, HEDGE_TTL_THRESHOLD, HEDGE_TTL_EXTEND_TO);
+    pricing::lock_open_rates(env, id, currency, ttl);
+    env.storage().persistent().extend_ttl(&HedgeKey::OpenCount(owner.clone()), ttl, ttl);
 
     HedgeOpened {
         hedge_id: id,
@@ -363,7 +425,8 @@ pub(crate) fn settle(env: &Env, hedge_id: u64) -> i128 {
     // cours en vigueur à l'échéance réelle, pas au moment de l'appel : personne ne choisit son moment
     // cours figé, sinon lu puis figé ; aucun cours encore : 312, la couverture reste ouverte
     let spot = pricing::settlement_fixing(env, hedge_id, &hedge.currency, hedge.maturity);
-    let (pnl, payout) = close(env, &key, &mut hedge, spot, Payout::Credit);
+    let pnl = pnl(env, hedge.side, hedge.notional, hedge.locked_rate, spot, hedge.margin);
+    let payout = close(env, &key, &mut hedge, pnl, Payout::Credit);
     HedgeSettled { hedge_id, owner: hedge.owner, spot, pnl, payout }.publish(env);
     payout
 }
@@ -397,17 +460,18 @@ pub(crate) fn settle_fallback(env: &Env, hedge_id: u64) -> i128 {
     if !pricing::fixing_missing(env, hedge_id, &hedge.currency, hedge.maturity) {
         panic_with_error!(env, HedgeError::FixingAvailable);
     }
-    // au taux bloqué, le P&L est nul par construction
-    let rate = hedge.locked_rate;
-    let (_, payout) = close(env, &key, &mut hedge, rate, Payout::Credit);
+    // P&L nul : marge rendue telle quelle
+    let payout = close(env, &key, &mut hedge, 0, Payout::Credit);
     HedgeFallbackSettled { hedge_id, owner: hedge.owner, payout }.publish(env);
     payout
 }
 
-/// Clôture anticipée par le propriétaire, au prix du marché. Le taux de sortie est le forward du jour pour la
-/// durée restante, côté inverse (l'acheteur revend, le vendeur rachète) : le spread joue contre l'utilisateur
-/// une deuxième fois, c'est le frais de sortie. Sans ce frais, sortir quand le marché tourne contre soi et garder
-/// la couverture sinon serait une option gratuite payée par les LPs. Retourne le montant USDC versé.
+/// Clôture anticipée par le propriétaire, au prix du marché (la pause la bloque : vérifié dans lib.rs). Taux de
+/// sortie : forward du jour sans spread pour la durée restante, avec les taux figés à l'ouverture. P&L borné à
+/// ±marge, puis frais de sortie = le spread figé à l'ouverture sur le montant au taux de sortie, prélevés **après** la
+/// borne (faille TM-15 : avant, le spread était dans le taux et disparaissait dans la borne au plafond). Sans ce frais,
+/// sortir quand le marché tourne contre soi et garder la couverture sinon serait une option gratuite payée par les
+/// LPs. Refus `HoldTooShort` avant `min_hold_secs` de détention. Retourne le montant USDC versé.
 pub(crate) fn close_early(env: &Env, hedge_id: u64) -> i128 {
     let key = DataKey::Hedge(hedge_id);
     let mut hedge = load_open(env, &key);
@@ -416,18 +480,25 @@ pub(crate) fn close_early(env: &Env, hedge_id: u64) -> i128 {
     if now >= hedge.maturity {
         panic_with_error!(env, HedgeError::AlreadyMatured);
     }
+    let factor = time_factor(env) as u64;
+    // détention minimale, en durée annoncée (couverture ouverte avant ce contrôle : pas d'heure d'ouverture connue)
+    if let Some(open) = pricing::open_rates(env, hedge_id) {
+        if now.saturating_sub(open.opened_at).saturating_mul(factor) < trading_rules(env).min_hold_secs {
+            panic_with_error!(env, HedgeError::HoldTooShort);
+        }
+    }
 
     // durée restante en durée « annoncée » (mode démo : × time_factor), bornée à la durée maximale du pricing
-    let remaining = (hedge.maturity - now).saturating_mul(time_factor(env) as u64).min(pricing::SECS_PER_YEAR);
-    let exit_side = match hedge.side {
-        Side::BuyCurrency => Side::SellCurrency,
-        Side::SellCurrency => Side::BuyCurrency,
-    };
-    // taux et spread figés à l'ouverture : changer un taux ensuite ne change pas la sortie (faille 1)
-    let close_rate = pricing::exit_rate(env, hedge_id, &hedge.currency, exit_side, remaining);
+    let remaining = (hedge.maturity - now).saturating_mul(factor).min(pricing::SECS_PER_YEAR);
+    // taux figés à l'ouverture : changer un taux ensuite ne change pas la sortie (faille 1)
+    let (close_rate, spread) = pricing::exit_quote(env, hedge_id, &hedge.currency, remaining);
+    let fee = pricing::margin_for(env, pricing::to_usdc(env, hedge.notional, close_rate), spread);
+    let gross = pnl(env, hedge.side, hedge.notional, hedge.locked_rate, close_rate, hedge.margin);
+    // frais après la borne ; l'utilisateur ne perd jamais plus que sa marge
+    let net = gross.saturating_sub(fee).max(-hedge.margin);
     // signée par le propriétaire : il ne peut bloquer que sa propre transaction, on lui verse directement
-    let (pnl, payout) = close(env, &key, &mut hedge, close_rate, Payout::Transfer);
-    HedgeClosedEarly { hedge_id, owner: hedge.owner, close_rate, pnl, payout }.publish(env);
+    let payout = close(env, &key, &mut hedge, net, Payout::Transfer);
+    HedgeClosedEarly { hedge_id, owner: hedge.owner, close_rate, fee, pnl: net, payout }.publish(env);
     payout
 }
 
@@ -452,10 +523,10 @@ enum Payout {
     Transfer,
 }
 
-/// Ferme la couverture au taux `rate` : P&L borné, libération de la réserve, gain ou perte du pool, versement
-/// de marge ± P&L au propriétaire (crédité ou envoyé selon `payout_to`), `settled = true`. Retourne (P&L, versement).
-fn close(env: &Env, key: &DataKey, hedge: &mut Hedge, rate: i128, payout_to: Payout) -> (i128, i128) {
-    let pnl = pnl(env, hedge.side, hedge.notional, hedge.locked_rate, rate, hedge.margin);
+/// Ferme la couverture avec le P&L `pnl` de l'utilisateur (déjà borné à ±marge) : libération de la réserve, gain ou
+/// perte du pool, versement de marge + P&L au propriétaire (crédité ou envoyé selon `payout_to`), `settled = true`.
+/// Retourne le versement.
+fn close(env: &Env, key: &DataKey, hedge: &mut Hedge, pnl: i128, payout_to: Payout) -> i128 {
 
     vault::close_position(env, hedge);
     set_open_count(env, &hedge.owner, open_count(env, &hedge.owner).saturating_sub(1));
@@ -479,7 +550,7 @@ fn close(env: &Env, key: &DataKey, hedge: &mut Hedge, rate: i128, payout_to: Pay
     if let DataKey::Hedge(id) = key {
         pricing::clear_open_rates(env, *id);
     }
-    (pnl, payout)
+    payout
 }
 
 // ---- régler et payer le fournisseur en une transaction (dossier Instaward, livrable 2) ----
@@ -499,14 +570,20 @@ pub(crate) fn payment_route(env: &Env, currency: &Symbol) -> Option<PaymentRoute
 }
 
 /// Règle la couverture (si ce n'est pas déjà fait) et paie au fournisseur **exactement** le montant de la facture
-/// en devise, dans une seule transaction signée par la PME :
+/// en devise, dans une seule transaction signée par la PME (la pause la bloque : vérifié dans lib.rs) :
 /// 1. `settle` crédite marge ± P&L au solde réclamable (sauté si le robot a déjà réglé) ;
 /// 2. le solde réclamable est versé à la PME ;
-/// 3. Soroswap échange ses USDC contre exactement `notional` en devise (`to` = la PME, qui signe et paie l'entrée),
-///    sans dépasser `max_usdc` et avant `deadline` (tous deux signés par la PME) : sinon refus 217 / 220, rien n'est fait ;
-/// 4. la devise part de la PME au fournisseur.
+/// 3. la PME verse `max_usdc` au contrat (montant fixe qu'elle signe) ;
+/// 4. le contrat échange sur Soroswap exactement ce qu'il faut d'USDC contre exactement `notional` en devise, avant
+///    `deadline` : il n'autorise que le transfert de ce montant précis vers la paire, et vérifie ses soldes après
+///    l'échange (refus 223 si le routeur a pris plus ou rendu autre chose) ;
+/// 5. la devise part au fournisseur, le reste de `max_usdc` revient à la PME.
+/// Devis au-dessus de `max_usdc` : refus 217 ; date limite passée : refus 220 ; rien n'est fait.
+/// Pourquoi le contrat fait l'échange lui-même : si la PME signait l'appel au routeur, sa signature couvrirait le
+/// montant exact d'USDC transféré à la paire, qui change dès que le prix de la paire bouge entre la simulation et
+/// l'exécution, et la transaction échouerait. Elle ne signe ici que des montants fixes (`max_usdc`, `deadline`).
 /// Tout ou rien : si une étape échoue, la transaction est annulée et la couverture reste réglable par `settle`.
-/// Le contrat ne signe jamais pour son propre compte. Retourne l'USDC dépensé dans l'échange.
+/// Retourne l'USDC dépensé dans l'échange.
 pub(crate) fn settle_and_pay(env: &Env, hedge_id: u64, max_usdc: i128, deadline: u64) -> i128 {
     let key = DataKey::Hedge(hedge_id);
     let hedge: Hedge = env
@@ -532,21 +609,48 @@ pub(crate) fn settle_and_pay(env: &Env, hedge_id: u64, max_usdc: i128, deadline:
 
     let usdc: Address = env.storage().instance().get(&DataKey::Usdc).unwrap();
     let router = SoroswapRouterClient::new(env, &route.router);
-    let path = vec![env, usdc, route.token.clone()];
+    let path = vec![env, usdc.clone(), route.token.clone()];
     let needed = router.router_get_amounts_in(&hedge.notional, &path).get(0).unwrap();
-    if needed > max_usdc {
+    if needed <= 0 || needed > max_usdc {
         panic_with_error!(env, HedgeError::SwapTooExpensive);
     }
 
     pay_out(env, &hedge.owner);
-    // date limite **signée par la PME** : elle signe l'appel au routeur avec ses arguments exacts, une date calculée
-    // ici à l'exécution ne correspondrait jamais à celle de la simulation (relecture de Hugo)
-    let amounts = router.swap_tokens_for_exact_tokens(&hedge.notional, &max_usdc, &path, &hedge.owner, &deadline);
-    token::TokenClient::new(env, &route.token).transfer(&hedge.owner, &hedge.supplier, &hedge.notional);
+    let me = env.current_contract_address();
+    let usdc_client = token::TokenClient::new(env, &usdc);
+    let currency_client = token::TokenClient::new(env, &route.token);
+    usdc_client.transfer(&hedge.owner, &me, &max_usdc);
+
+    let usdc_before = usdc_client.balance(&me);
+    let currency_before = currency_client.balance(&me);
+    // le contrat autorise exactement un transfert : `needed` USDC vers la paire, rien d'autre
+    let pair = router.router_pair_for(&usdc, &route.token);
+    env.authorize_as_current_contract(vec![
+        env,
+        InvokerContractAuthEntry::Contract(SubContractInvocation {
+            context: ContractContext {
+                contract: usdc.clone(),
+                fn_name: symbol_short!("transfer"),
+                args: (me.clone(), pair, needed).into_val(env),
+            },
+            sub_invocations: vec![env],
+        }),
+    ]);
+    router.swap_tokens_for_exact_tokens(&hedge.notional, &needed, &path, &me, &deadline);
+    let usdc_spent = usdc_before - usdc_client.balance(&me);
+    let received = currency_client.balance(&me) - currency_before;
+    if usdc_spent < 0 || usdc_spent > needed || received != hedge.notional {
+        panic_with_error!(env, HedgeError::SwapMismatch);
+    }
+
+    currency_client.transfer(&me, &hedge.supplier, &hedge.notional);
+    let refund = max_usdc - usdc_spent;
+    if refund > 0 {
+        usdc_client.transfer(&me, &hedge.owner, &refund);
+    }
 
     env.storage().persistent().set(&paid_key, &true);
     env.storage().persistent().extend_ttl(&paid_key, HEDGE_TTL_THRESHOLD, HEDGE_TTL_EXTEND_TO);
-    let usdc_spent = amounts.get(0).unwrap();
     SupplierPaid { hedge_id, owner: hedge.owner, supplier: hedge.supplier, amount: hedge.notional, usdc_spent }.publish(env);
     usdc_spent
 }
@@ -606,6 +710,35 @@ pub(crate) fn set_limits(
     let limits = HedgeLimits { max_hedge_notional, max_duration_secs, max_open_per_sme };
     env.storage().instance().set(&HedgeKey::Limits, &limits);
     HedgeLimitsSet { max_hedge_notional, max_duration_secs, max_open_per_sme }.publish(env);
+}
+
+/// Règles de négociation en vigueur (`TradingRules::DEFAULT` tant que l'admin n'en a pas posé).
+pub(crate) fn trading_rules(env: &Env) -> TradingRules {
+    env.storage().instance().get(&HedgeKey::Rules).unwrap_or(TradingRules::DEFAULT)
+}
+
+/// Admin : pose les règles de négociation. Durée minimale ou détention minimale au-delà d'un an : refus 215.
+/// Désactiver les heures de marché n'a de sens qu'avec le mock-oracle de la démo (prix posés à la main).
+pub(crate) fn set_trading_rules(env: &Env, rules: &TradingRules) {
+    crate::admin(env).require_auth();
+    if rules.min_duration_secs > pricing::SECS_PER_YEAR || rules.min_hold_secs > pricing::SECS_PER_YEAR {
+        panic_with_error!(env, HedgeError::InvalidLimit);
+    }
+    env.storage().instance().set(&HedgeKey::Rules, rules);
+    TradingRulesSet {
+        min_duration_secs: rules.min_duration_secs,
+        min_hold_secs: rules.min_hold_secs,
+        market_hours: rules.market_hours,
+    }
+    .publish(env);
+}
+
+/// Tests : règles de la démo (sans durée minimale, sans détention minimale, sans heures de marché), posées sans
+/// signature. Les tests des valeurs par défaut ne l'appellent pas.
+#[cfg(test)]
+pub(crate) fn relax_rules_for_tests(env: &Env, pool: &Address) {
+    let relaxed = TradingRules { min_duration_secs: 0, min_hold_secs: 0, market_hours: false };
+    env.as_contract(pool, || env.storage().instance().set(&HedgeKey::Rules, &relaxed));
 }
 
 fn open_count(env: &Env, owner: &Address) -> u32 {

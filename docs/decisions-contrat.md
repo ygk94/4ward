@@ -59,3 +59,29 @@ La capacité vaut zéro tant que le total des parts junior est sous le plancher.
 - Sur un pool vide ou presque, les ouvertures de couverture sont refusées (code 101, capacité insuffisante) jusqu'au prochain dépôt d'au moins 1 USDC.
 - Aucun effet sur un pool normal.
 - Le déposant suivant peut encore perdre l'arrondi d'une part, quelques centaines de stroops au plus (une fraction de centime) : c'est le coût résiduel accepté du plancher.
+
+---
+
+## D3. Correctifs avant l'audit externe (57 Blockchain)
+
+**Date :** 28/11/2026. **Décidé par :** Hugo (« on fixe d'abord les points critiques et certains des moins critiques »), réglages proposés par la revue du contrat. **Lots :** correctifs d'audit, en partant de la branche de Lancelot (fixing moyenné, taux figés à l'ouverture).
+
+### Décision
+
+| Point | Réglage retenu |
+|---|---|
+| Mise à jour du code | En deux temps : annonce, puis application après 48 h (5 min dans la version démo). L'admin ou la garde peut annuler. Multisig au mainnet en plus (lot B10). |
+| Pause | Bloque aussi `close_early` et `settle_and_pay`. `settle`, `claim` et les retraits restent ouverts : l'argent revient toujours par le règlement à l'échéance. |
+| Couvertures très courtes | Durée minimale 1 jour, détention minimale 1 h avant `close_early`. Réglables par l'admin (`set_trading_rules`), prudentes par défaut. |
+| Cours aberrant | Devis, ouverture et `close_early` refusés (314) si le dernier cours s'écarte de plus de 2 % de la médiane des 30 dernières minutes. Même borne que le fixing moyenné. Un vrai saut est accepté après ~15 min. |
+| Week-end | Devis, ouverture et `close_early` refusés (315) du vendredi 21 h au dimanche 22 h UTC : Reflector republie le cours de clôture avec un horodatage neuf (constaté le 28/11/2026 sur testnet). Les jours fériés ne sont pas couverts. Le règlement d'une échéance tombée le week-end se fait au cours de clôture du vendredi. L'admin peut couper la règle pour la démo sur mock-oracle. |
+| Frais de sortie | Le spread figé à l'ouverture est prélevé après la borne à ±marge : au-delà du plafond, la sortie paie 2 × marge − frais, plus 2 × marge pile. |
+| Lecture tardive du cours | Plus de lecture de l'oracle 23 h après l'échéance : sans cours figé, voie de secours. Avant, le cours lu changeait avec l'heure de l'appel à l'approche des 24 h d'historique. |
+| Durée de conservation | Entrées d'une couverture gardées jusqu'à l'échéance + 23 h + 2 jours (au plus le maximum du réseau). |
+| `settle_and_pay` | La PME ne signe que des montants fixes (son maximum et sa date limite) ; le contrat fait l'échange avec une autorisation limitée au montant exact du devis, vérifie ses soldes ensuite (223) et rend le reste. |
+| Déploiement | Le constructeur refuse un USDC sans 7 décimales (406) et un spread au-delà de 5 % ; adresses USDC et oracle lisibles (`usdc()`, `oracle()`). |
+
+### Ce qui reste ouvert
+
+- Dépôt opportuniste entre l'échéance et le règlement (lot B3, Lancelot) : il faut choisir entre une liste des échéances ouvertes (bornée) et une durée minimale de détention des LPs (OD-21).
+- Robot unique, expiration des flux de l'oracle, sécurité du front : hors contrat, plans dans le dossier d'audit.

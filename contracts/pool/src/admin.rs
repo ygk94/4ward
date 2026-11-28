@@ -1,9 +1,14 @@
 // Copyright (c) 2026 Hugo Thomas, Clément Darmon, Lancelot Watelle. All rights reserved. See LICENSE.
-//! Admin : transfert d'admin en deux temps, garde et pause, mise à jour du code, contrôle de l'oracle.
+//! Admin : transfert d'admin en deux temps, garde et pause, mise à jour du code avec délai, contrôle du déploiement.
 //!
-//! La pause bloque seulement ce qui fait entrer de l'argent ou du risque (`deposit_lp`, `deposit_senior`,
-//! `open_hedge`). Retraits, règlement, clôture anticipée et lectures restent ouverts : on ne bloque jamais
-//! l'argent des gens.
+//! La pause bloque ce qui fait entrer de l'argent ou du risque (`deposit_lp`, `deposit_senior`, `open_hedge`), la
+//! clôture anticipée (`close_early`, qui exerce une option au cours du moment : un cours aberrant ne doit pas pouvoir
+//! être encaissé, faille TM-46) et `settle_and_pay` (appel à un routeur externe). Retraits, `settle`, `claim` et
+//! lectures restent ouverts : l'argent des gens revient toujours par le règlement à l'échéance.
+//!
+//! Mise à jour du code en deux temps (faille TM-01) : `propose_upgrade` annonce le hash, `upgrade` ne l'applique
+//! qu'après `UPGRADE_DELAY_SECS`. Pendant ce délai, les LPs voient l'annonce (événement) et peuvent sortir ; l'admin
+//! ou la garde peut l'annuler.
 use crate::pricing::OracleClient;
 use crate::{DataKey, PRICE_DECIMALS};
 use soroban_sdk::{contracterror, contractevent, contracttype, panic_with_error, Address, BytesN, ContractExecutable, Env,
@@ -28,6 +33,28 @@ pub enum AdminError {
     /// Fonction pas encore branchée. N'est plus renvoyé depuis que la liste blanche `Role::Sme` est branchée
     /// (B9, côté couvertures) ; numéro gardé pour ne jamais le réutiliser.
     NotImplemented = 405,
+    /// L'USDC passé au constructeur n'a pas 7 décimales (tous les montants en dépendent).
+    InvalidUsdcDecimals = 406,
+    /// `upgrade` ou `cancel_upgrade` sans mise à jour annoncée par `propose_upgrade`.
+    NoPendingUpgrade = 407,
+    /// `upgrade` avant la fin du délai `UPGRADE_DELAY_SECS` suivant l'annonce.
+    UpgradeNotReady = 408,
+    /// `upgrade` avec un hash différent de celui annoncé.
+    UpgradeHashMismatch = 409,
+    /// `cancel_upgrade` signé par une adresse qui n'est ni l'admin ni la garde.
+    NotAdminOrGuardian = 410,
+}
+
+/// Délai entre l'annonce d'une mise à jour du code et son application : 48 h en production, 5 min dans la
+/// version de démo (feature `demo`, testnet) pour pouvoir le montrer.
+pub const UPGRADE_DELAY_SECS: u64 = if cfg!(feature = "demo") { 300 } else { 172_800 };
+
+/// Mise à jour du code annoncée : hash du nouveau WASM et date à partir de laquelle elle peut être appliquée.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingUpgrade {
+    pub wasm_hash: BytesN<32>,
+    pub ready_at: u64,
 }
 
 #[contracttype]
@@ -35,6 +62,7 @@ enum AdminKey {
     PendingAdmin,
     Guardian,
     Paused,
+    PendingUpgrade,
 }
 
 #[contractevent]
@@ -89,12 +117,36 @@ pub struct Upgraded {
     pub new_wasm_hash: BytesN<32>,
 }
 
+/// Mise à jour du code annoncée : applicable à partir de `ready_at`.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UpgradeProposed {
+    pub new_wasm_hash: BytesN<32>,
+    pub ready_at: u64,
+}
+
+/// Mise à jour annoncée annulée (admin ou garde).
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UpgradeCancelled {
+    pub new_wasm_hash: BytesN<32>,
+    #[topic]
+    pub by: Address,
+}
+
 // ---- contrôles appelés par lib.rs ----
 
 /// Refuse un oracle dont les prix n'ont pas 14 décimales (toute la formule de prix en dépend).
 pub(crate) fn check_oracle_decimals(env: &Env, oracle: &Address) {
     if OracleClient::new(env, oracle).decimals() != PRICE_DECIMALS {
         panic_with_error!(env, AdminError::InvalidOracleDecimals);
+    }
+}
+
+/// Refuse un USDC qui n'a pas 7 décimales (`AMOUNT_DECIMALS`) : tous les montants du pool en dépendent.
+pub(crate) fn check_usdc_decimals(env: &Env, usdc: &Address) {
+    if soroban_sdk::token::TokenClient::new(env, usdc).decimals() != crate::AMOUNT_DECIMALS {
+        panic_with_error!(env, AdminError::InvalidUsdcDecimals);
     }
 }
 
@@ -186,9 +238,43 @@ pub(crate) fn paused(env: &Env) -> bool {
 
 // ---- mise à jour du code ----
 
-/// Remplace le WASM du contrat ; adresse et données inchangées. Le hash doit déjà être téléversé.
+/// Admin : annonce une mise à jour du code, applicable dans `UPGRADE_DELAY_SECS`. Remplace une annonce en cours
+/// (le délai repart de zéro). Le hash n'a pas besoin d'être déjà téléversé à l'annonce.
+pub(crate) fn propose_upgrade(env: &Env, new_wasm_hash: &BytesN<32>) {
+    crate::admin(env).require_auth();
+    let ready_at = env.ledger().timestamp().saturating_add(UPGRADE_DELAY_SECS);
+    let pending = PendingUpgrade { wasm_hash: new_wasm_hash.clone(), ready_at };
+    env.storage().instance().set(&AdminKey::PendingUpgrade, &pending);
+    UpgradeProposed { new_wasm_hash: new_wasm_hash.clone(), ready_at }.publish(env);
+}
+
+/// Admin ou garde : annule la mise à jour annoncée (la garde peut opposer son veto, pas en proposer).
+pub(crate) fn cancel_upgrade(env: &Env, caller: &Address) {
+    caller.require_auth();
+    if *caller != crate::admin(env) && guardian(env).as_ref() != Some(caller) {
+        panic_with_error!(env, AdminError::NotAdminOrGuardian);
+    }
+    let pending = pending_upgrade(env).unwrap_or_else(|| panic_with_error!(env, AdminError::NoPendingUpgrade));
+    env.storage().instance().remove(&AdminKey::PendingUpgrade);
+    UpgradeCancelled { new_wasm_hash: pending.wasm_hash, by: caller.clone() }.publish(env);
+}
+
+pub(crate) fn pending_upgrade(env: &Env) -> Option<PendingUpgrade> {
+    env.storage().instance().get(&AdminKey::PendingUpgrade)
+}
+
+/// Admin : applique la mise à jour annoncée, une fois le délai écoulé, avec exactement le hash annoncé. Remplace le
+/// WASM du contrat ; adresse et données inchangées. Le hash doit être téléversé.
 pub(crate) fn upgrade(env: &Env, new_wasm_hash: &BytesN<32>) {
     crate::admin(env).require_auth();
+    let pending = pending_upgrade(env).unwrap_or_else(|| panic_with_error!(env, AdminError::NoPendingUpgrade));
+    if pending.wasm_hash != *new_wasm_hash {
+        panic_with_error!(env, AdminError::UpgradeHashMismatch);
+    }
+    if env.ledger().timestamp() < pending.ready_at {
+        panic_with_error!(env, AdminError::UpgradeNotReady);
+    }
+    env.storage().instance().remove(&AdminKey::PendingUpgrade);
     env.deployer().update_current_contract(ContractExecutable::Wasm(new_wasm_hash.clone()));
     Upgraded { new_wasm_hash: new_wasm_hash.clone() }.publish(env);
 }
@@ -234,6 +320,7 @@ mod tests {
         MockOracleClient::new(&env, &oracle)
             .set_price(&OracleAsset::Other(Symbol::new(&env, "MXN")), &5_500_000_000_000);
         let pool = env.register(Pool, (&admin, &usdc, &oracle, 50u32));
+        crate::hedge::relax_rules_for_tests(&env, &pool);
         Setup { env, admin, pool, usdc }
     }
 
@@ -453,7 +540,7 @@ mod tests {
     }
 
     #[test]
-    fn pause_blocks_deposits_and_opening_not_exits() {
+    fn pause_blocks_deposits_opening_and_early_close_not_exits() {
         let s = setup();
         let c = s.client();
         let lp = Address::generate(&s.env);
@@ -481,8 +568,9 @@ mod tests {
             AdminError::Paused,
         );
 
-        // sorties et lectures toujours possibles
-        c.close_early(&id);
+        // clôture anticipée et paiement en une transaction bloqués (TM-46) ; retraits et lectures toujours possibles
+        assert_admin_error(c.try_close_early(&id), AdminError::Paused);
+        assert_admin_error(c.try_settle_and_pay(&id, &1, &u64::MAX), AdminError::Paused);
         assert!(c.withdraw(&lp, &(shares / 2)) > 0);
         assert!(c.withdraw_senior(&lp, &senior) > 0);
         c.capacity();
@@ -490,6 +578,7 @@ mod tests {
 
         c.unpause();
         c.deposit_lp(&lp, &1_000_000_000);
+        c.close_early(&id);
     }
 
     // ---- événements des réglages de pricing ----

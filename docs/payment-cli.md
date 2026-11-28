@@ -97,7 +97,7 @@ stellar contract invoke --id fx-pool --source-account fx-lucia --network testnet
   settle_and_pay --hedge_id 0 --max_usdc 560000000000 \
   --deadline $(( $(date +%s) + 300 ))                     # 56 000 USDC au plus, valable 5 minutes
 ```
-`--max_usdc` : USDC maximum que la PME accepte de dépenser dans l'échange (devis : `router_get_amounts_in` du routeur). Au-delà : `#217`, rien n'est fait, la couverture reste réglable par `settle`. `--deadline` : date limite (secondes Unix, heure du ledger) signée par la PME et transmise au routeur ; passée : `#220`. Elle doit être un argument signé : la PME signe l'appel au routeur avec ses arguments exacts, une date calculée par le contrat ne correspondrait jamais à celle de la simulation. Retour : l'USDC dépensé. Événement `supplier_paid` (fournisseur, montant en devise, USDC dépensés). Refus : `#216` pas de route pour la devise, `#218` fournisseur déjà payé, `#219` couverture `SellCurrency` (l'exportateur reçoit la devise).
+`--max_usdc` : USDC maximum que la PME accepte de dépenser dans l'échange (devis : `router_get_amounts_in` du routeur). La PME verse ce montant au contrat, qui fait l'échange lui-même (il n'autorise que le transfert du montant exact du devis vers la paire, et vérifie ses soldes ensuite : `#223` sinon) et lui rend le reste. Devis au-delà : `#217`, rien n'est fait, la couverture reste réglable par `settle`. `--deadline` : date limite (secondes Unix, heure du ledger) signée par la PME et transmise au routeur ; passée : `#220`. La PME ne signe que ces deux montants fixes, jamais l'appel au routeur : sa signature porterait sinon sur le montant exact d'USDC de l'échange, qui change dès que le prix de la paire bouge entre la simulation et l'exécution. Bloqué pendant la pause (`#400`). Retour : l'USDC dépensé. Événement `supplier_paid` (fournisseur, montant en devise, USDC dépensés). Refus : `#216` pas de route pour la devise, `#218` fournisseur déjà payé, `#219` couverture `SellCurrency` (l'exportateur reçoit la devise).
 
 Route de paiement, posée par l'admin pour chaque devise (le jeton de la devise et le routeur), pour qu'une PME ne puisse pas payer son fournisseur en faux jeton :
 ```sh
@@ -237,6 +237,9 @@ Les textes de `panic!` sont effacés dans le WASM déployé : le front ne reçoi
 | #218 `SupplierAlreadyPaid` | Paiement | Le fournisseur de cette couverture est déjà payé |
 | #219 `NotAPayment` | Paiement | Couverture de vente : pas de fournisseur à payer |
 | #220 `DeadlinePassed` | Paiement | Délai de la transaction dépassé : relancer le paiement |
+| #221 `HedgeTooShort` | Paiement | Durée minimale : 1 jour |
+| #222 `HoldTooShort` | Paiement | Clôture anticipée possible 1 h après l'ouverture |
+| #223 `SwapMismatch` | Paiement | L'échange n'a pas rendu le montant prévu : rien n'est fait, réessayer |
 | #100 `InvalidAmount` | Vault | Montant invalide |
 | #101 `InsufficientCapacity` | Vault | Le pool n'a pas assez de capital pour cette protection |
 | #102 `ReleaseExceedsReserved` | Vault | Erreur interne (libération au-delà du capital réservé) |
@@ -265,6 +268,10 @@ Les textes de `panic!` sont effacés dans le WASM déployé : le front ne reçoi
 | #307 `CapBelowMinimum` | Pricing | Protection minimale pour cette devise : x % |
 | #308 `CapTooHigh` | Pricing | Protection trop élevée |
 | #312 `NoFixing` | Pricing | Cours à l'échéance indisponible (règlement trop tardif) |
+| #314 `SpotDeviates` | Pricing | Le cours vient de sauter de plus de 2 % : réessayer dans une quinzaine de minutes |
+| #315 `MarketClosed` | Pricing | Marché des changes fermé (vendredi 21 h – dimanche 22 h UTC) |
+| #400 `Paused` | Admin | Pool en pause : dépôts, ouvertures, clôture anticipée et paiement direct suspendus ; règlement et retraits ouverts |
+| #406-#410 | Admin | Déploiement (USDC sans 7 décimales) et mise à jour du code en deux temps : voir `AdminError` dans `admin.rs` |
 | #302 `StalePrice` au `settle` | Pricing | Aucun cours publié dans les 15 min avant l'échéance |
 | autres 300-311 | Pricing | voir `PricingError` dans `pricing.rs` |
 | `op_too_few_offers` | Path payment | Pas assez de liquidité sur le DEX pour ce montant |

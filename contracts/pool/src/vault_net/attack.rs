@@ -39,6 +39,7 @@ fn net() -> Net {
     let usdc = env.register_stellar_asset_contract_v2(admin.clone()).address();
     let oracle = env.register(mock_oracle::MockOracle, (&admin,));
     let pool = env.register(Pool, (&admin, &usdc, &oracle, &50u32));
+    crate::hedge::relax_rules_for_tests(&env, &pool);
     PoolClient::new(&env, &pool).set_senior_deposits_open(&true); // fermés par défaut (B5)
     Net { env, pool, usdc }
 }
@@ -603,6 +604,7 @@ fn matured_winning_hedge() -> (Net, Address, u64) {
     let mxn = Symbol::new(&env, "MXN");
     oracle.set_price(&Asset::Other(mxn.clone()), &5_500_000_000_000);
     let pool = env.register(Pool, (&admin, &usdc, &oracle_id, &50u32));
+    crate::hedge::relax_rules_for_tests(&env, &pool);
     let n = Net { env, pool, usdc };
     n.c().set_rate(&Symbol::new(&n.env, "USD"), &400);
     n.c().set_rate(&mxn, &700);

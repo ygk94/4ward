@@ -41,6 +41,7 @@ fn net() -> Net {
     let oracle = env.register(MockOracle, (&admin,));
     MockOracleClient::new(&env, &oracle).set_price(&OracleAsset::Other(symbol_short!("MXN")), &MXN_SPOT);
     let pool = env.register(Pool, (&admin, &usdc, &oracle, &50u32));
+    crate::hedge::relax_rules_for_tests(&env, &pool);
     PoolClient::new(&env, &pool).set_senior_deposits_open(&true); // fermés par défaut (B5)
     let c = PoolClient::new(&env, &pool);
     c.set_rate(&symbol_short!("USD"), &400);
@@ -488,12 +489,9 @@ fn live_until_after_open(s: &Net, id: u64) -> (u32, u32) {
 }
 
 /// Couverture de 120 jours sans autre activité sur MXN : à l'échéance + délai de fixing (1 h),
-/// l'exposition (vault) et la couverture (hedge) ont dépassé leur TTL de 120 jours. Le règlement
-/// passe quand même (restauration automatique), mais plus cher, et le keeper doit le prévoir.
-/// ROUGE hors liste : à corriger en alignant le TTL sur l'échéance + marge (B9 côté couverture,
-/// et `open_position` côté exposition), ou en bornant la durée à moins de 120 j − délai.
+/// l'exposition (vault) et la couverture (hedge) sont encore en vie. Corrigé (TM-19) : à l'ouverture, leur TTL
+/// est aligné sur l'échéance + fenêtre de lecture du cours + 2 jours (`hedge::ttl_until_settled`).
 #[test]
-#[ignore = "TTL hors liste : exposition et couverture archivées avant le règlement d'une couverture de 120 jours"]
 fn ttl_120_day_hedge_entries_live_until_settlement_deadline() {
     let s = net();
     s.new_lp(100_000 * USDC);
@@ -727,18 +725,21 @@ fn budget_each_operation_under_ceiling() {
         "deposit {deposit:?}\ndeposit_senior {deposit_senior:?}\nopen {open:?}\nwithdraw {withdraw:?}\nwithdraw_senior {withdraw_senior:?}\nsettle {settle:?}"
     );
     for (name, (cpu, mem, reads, writes), max_cpu) in [
-        ("deposit_lp", deposit, 600_000),
-        ("deposit_senior", deposit_senior, 600_000),
-        ("withdraw", withdraw, 600_000),
-        ("withdraw_senior", withdraw_senior, 600_000),
+        // 700 000 : le stockage instance (chargé à chaque appel) a grossi avec les règles de négociation et
+        // l'annonce de mise à jour du code (correctifs d'audit) ; deposit_senior passait à ~620 000.
+        ("deposit_lp", deposit, 700_000),
+        ("deposit_senior", deposit_senior, 700_000),
+        ("withdraw", withdraw, 700_000),
+        ("withdraw_senior", withdraw_senior, 700_000),
         ("open_hedge", open, 1_200_000),
         ("settle", settle, 1_200_000),
     ] {
         assert!(cpu <= max_cpu, "{name} : {cpu} instructions > {max_cpu}");
         assert!(mem <= 300_000, "{name} : {mem} octets");
-        // 16 lectures : open_hedge en fait 13 depuis le plafond par propriétaire (une entrée de
-        // plus) ; la limite du réseau par transaction est bien au-dessus. Sert à voir une dérive.
-        assert!(reads <= 16 && writes <= 12, "{name} : {reads} lectures, {writes} écritures");
+        // 20 lectures : open_hedge en fait 17 depuis les correctifs d'audit (garde contre un cours aberrant :
+        // historique de l'oracle ; taux figés à l'ouverture) ; la limite du réseau par transaction est bien
+        // au-dessus. Sert à voir une dérive.
+        assert!(reads <= 20 && writes <= 12, "{name} : {reads} lectures, {writes} écritures");
     }
 }
 
