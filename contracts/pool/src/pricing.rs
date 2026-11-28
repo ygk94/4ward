@@ -4,6 +4,10 @@
 //! Convention : prix en USD par unité de devise, 14 décimales (format Reflector FX).
 //! Forward (parité des taux) : F = S × (1 + r_USD·t) / (1 + r_dev·t), t = durée / 1 an.
 //! Spread : appliqué contre l'utilisateur (BuyCurrency → F plus haut, SellCurrency → F plus bas).
+//! Fixing d'échéance : moyenne des 6 relevés des ~30 min avant l'échéance, borne de 2 % autour de la médiane, médiane
+//! si la fenêtre est incohérente, cours unique si elle est trop maigre ; plus de lecture 12 h après l'échéance.
+//! Cours du moment (devis, ouverture, clôture anticipée) : refusé s'il a plus de 600 s, s'il s'écarte de plus de 2 %
+//! de la médiane des 30 dernières minutes (314), ou marché des changes fermé (315, règle `market_hours`).
 //! Tout en i128, pas de flottants ; arrondir du côté du pool.
 //! Erreurs : `PricingError`, codes 300+ (Vault 100+, Paiement 200+). Les textes de panic! sont effacés dans
 //! le WASM : seul un code d'erreur permet au front d'afficher la bonne raison d'un refus.
@@ -65,7 +69,7 @@ pub enum PricingError {
     /// `set_spread` au-delà de 5 %.
     SpreadTooHigh = 311,
     /// Pas de cours de fixing à l'échéance : aucun prix à cette date (ou échéance trop ancienne
-    /// pour l'historique de l'oracle, ~12 h sur Reflector testnet).
+    /// pour être encore lue : plus de `FIXING_READ_LIMIT_SECS`).
     NoFixing = 312,
     /// Dépassement de capacité dans un calcul de prix (`to_usdc`, `margin_for`, taux forward) :
     /// montant ou cours hors de toute plage réaliste. Un code plutôt qu'une panique sans numéro.
@@ -88,17 +92,20 @@ pub enum PricingError {
 pub const MAX_PRICE_AGE_SECS: u64 = 600;
 
 /// Âge maximum, à l'échéance, du cours en vigueur à l'échéance (`read_fixing`) : 3 périodes Reflector.
-/// Au-delà, on prend le premier cours publié après l'échéance, dans `FIXING_GRACE_SECS`.
+/// Au-delà (si la fenêtre de moyenne est trop maigre), on prend le premier cours publié après l'échéance, dans
+/// `FIXING_GRACE_SECS`.
 pub const MAX_FIXING_AGE_SECS: u64 = 900;
 
 /// Fenêtre de rattrapage après l'échéance : passé ce délai sans cours utilisable, le cours est constaté absent.
 pub const FIXING_GRACE_SECS: u64 = 3_600;
 
 /// Au-delà de `maturity + FIXING_READ_LIMIT_SECS`, l'oracle n'est plus lu : sans cours figé, le cours est absent.
-/// Reflector garde environ 24 h d'historique (vérifié sur testnet le 28/11/2026) et l'oublie relevé par relevé :
-/// lire plus tard donnerait un cours différent selon l'heure de l'appel (moyenne partielle, puis cours unique, puis
-/// cours de l'heure suivante), et celui qui règle choisirait son cours. Le robot fige le cours bien avant.
-pub const FIXING_READ_LIMIT_SECS: u64 = 23 * 3_600;
+/// Reflector oublie son historique relevé par relevé : lire trop tard donnerait un cours différent selon l'heure de
+/// l'appel (moyenne partielle, puis cours unique, puis cours de l'heure suivante), et celui qui règle choisirait son
+/// cours. Profondeur mesurée sur Reflector testnet : ~21 h le 28/11/2026, ~12 h selon une mesure plus ancienne ;
+/// 12 h laisse au moins 25 min de marge sur la plus courte (le plus vieux relevé de la fenêtre a 25 min de plus que
+/// l'échéance). Le robot fige le cours dans les minutes qui suivent l'échéance.
+pub const FIXING_READ_LIMIT_SECS: u64 = 12 * 3_600;
 
 /// Pas de recherche du premier cours après l'échéance : la résolution de Reflector.
 const FIXING_STEP_SECS: u64 = 300;
@@ -110,6 +117,8 @@ pub const TWAP_SAMPLES: usize = 6;
 pub const TWAP_MIN_SAMPLES: usize = 4;
 /// Borne : un relevé à plus de 2 % de la médiane de la fenêtre est écarté.
 pub const TWAP_BAND_BPS: i128 = 200;
+/// Délai après l'échéance pendant lequel on attend le relevé de l'échéance avant de calculer la moyenne sans lui.
+pub const TWAP_PUBLICATION_DELAY_SECS: u64 = 2 * FIXING_STEP_SECS;
 
 /// TTL d'un cours figé : comme une couverture (30 jours / 120 jours, en ledgers de ~5 s).
 const FIXING_TTL_THRESHOLD: u32 = 30 * 17_280;
@@ -337,6 +346,9 @@ enum Twap {
     /// Moins de `TWAP_MIN_SAMPLES` relevés dans la fenêtre (historique trop court, oracle muet) :
     /// on se replie sur la lecture d'un cours unique.
     Thin,
+    /// Le relevé de l'échéance n'est pas encore publié (Reflector publie la période qui contient l'échéance après
+    /// coup) : attendre, sinon le premier appelant figerait une moyenne de 5 relevés au lieu de 6.
+    NotYet,
 }
 
 /// Moyenne des cours de la fenêtre qui se termine à l'échéance (lecture seule).
@@ -357,6 +369,7 @@ fn read_twap(env: &Env, client: &OracleClient, asset: &Asset, maturity: u64) -> 
     }
     let mut prices = [0i128; TWAP_SAMPLES];
     let mut n = 0usize;
+    let mut maturity_sample = false;
     for k in 0..TWAP_SAMPLES {
         let Some(ts) = maturity.checked_sub(k as u64 * FIXING_STEP_SECS) else { break };
         // relevé illisible (appel en échec) : compté comme absent, comme dans la garde du cours du moment
@@ -364,16 +377,22 @@ fn read_twap(env: &Env, client: &OracleClient, asset: &Asset, maturity: u64) -> 
             if d.price > 0 && d.timestamp <= ts && ts - d.timestamp <= MAX_FIXING_AGE_SECS {
                 prices[n] = d.price;
                 n += 1;
+                maturity_sample |= k == 0;
             }
         }
+    }
+    // seulement si la moyenne pouvait se calculer sans lui : sinon c'est le repli sur cours unique, inchangé
+    if !maturity_sample && n >= TWAP_MIN_SAMPLES && env.ledger().timestamp() < maturity.saturating_add(TWAP_PUBLICATION_DELAY_SECS) {
+        return Twap::NotYet;
     }
     if n < TWAP_MIN_SAMPLES {
         return Twap::Thin;
     }
     let p = &mut prices[..n];
     p.sort_unstable();
-    // Médiane basse : pour un nombre pair, la plus petite des deux valeurs centrales.
-    let median = p[(n - 1) / 2];
+    // Vraie médiane (moyenne des deux valeurs centrales pour un nombre pair) : symétrique, un saut à la hausse et
+    // un saut à la baisse au même moment de la fenêtre pèsent pareil (la médiane basse favorisait la baisse).
+    let median = if n % 2 == 1 { p[n / 2] } else { p[n / 2 - 1] + (p[n / 2] - p[n / 2 - 1]) / 2 };
     let band = median
         .checked_mul(TWAP_BAND_BPS)
         .unwrap_or_else(|| panic_with_error!(env, PricingError::Overflow))
@@ -414,8 +433,10 @@ pub(crate) fn read_fixing(env: &Env, currency: &Symbol, maturity: u64) -> Fixing
     }
 
     if maturity <= now {
-        if let Twap::Price(p) = read_twap(env, &client, &asset, maturity) {
-            return FixingRead::Found(p);
+        match read_twap(env, &client, &asset, maturity) {
+            Twap::Price(p) => return FixingRead::Found(p),
+            Twap::NotYet => return FixingRead::Pending,
+            Twap::Thin => {}
         }
         if let Some(d) = client.price(&asset, &maturity) {
             if d.price > 0 && d.timestamp <= maturity && maturity - d.timestamp <= MAX_FIXING_AGE_SECS {
@@ -460,8 +481,8 @@ fn lock_fixing(env: &Env, hedge_id: u64, price: i128) {
 
 /// Fige le cours d'échéance d'une couverture **sans la régler**, et le renvoie.
 ///
-/// Reflector ne garde qu'environ 24 h d'historique : sans appel de `record_fixing` (ou de `settle`) dans les
-/// 24 h qui suivent l'échéance, le cours est perdu et la couverture n'est plus réglable que par le futur
+/// Passé `FIXING_READ_LIMIT_SECS` (12 h) après l'échéance, l'oracle n'est plus lu : sans appel de `record_fixing`
+/// (ou de `settle`) avant, le cours est perdu et la couverture n'est plus réglable que par
 /// `settle_fallback` (Clément). Le robot doit donc l'appeler peu après chaque échéance.
 ///
 /// Déjà figé : renvoie le cours figé, sans rien changer ni paniquer (appel répétable).
@@ -479,14 +500,14 @@ pub(crate) fn record_fixing(env: &Env, hedge_id: u64, currency: &Symbol, maturit
     }
 }
 
-/// Cours de règlement : le prix en vigueur **à l'échéance** (ou juste après), pas au moment où `settle` est
-/// appelé, sinon celui qui règle choisit son moment.
+/// Cours de règlement : la moyenne des ~30 min **avant l'échéance** (`read_fixing`), pas le cours du moment où
+/// `settle` est appelé, sinon celui qui règle choisit son moment.
 /// - Cours figé par `record_fixing` : il est consommé (l'entrée est supprimée) et renvoyé.
 /// - Sinon `read_fixing`, sans rien écrire : la couverture est réglée dans la même transaction.
 /// - `Pending` ou `Missing` : panique `NoFixing` (312) ; la transaction est annulée, la couverture reste ouverte.
 ///
-/// Sans appel de `record_fixing` (ou de `settle`) dans les 24 h après l'échéance, Reflector a oublié
-/// l'historique : la couverture n'est alors réglable que par le futur `settle_fallback` (Clément).
+/// Sans appel de `record_fixing` (ou de `settle`) dans les 12 h après l'échéance (`FIXING_READ_LIMIT_SECS`), plus de lecture
+/// l'historique : la couverture n'est alors réglable que par le `settle_fallback` (admin).
 /// Appelée par `hedge::settle` avec l'échéance réelle (`hedge.maturity`).
 pub(crate) fn settlement_fixing(env: &Env, hedge_id: u64, currency: &Symbol, maturity: u64) -> i128 {
     if let Some(price) = locked_fixing(env, hedge_id) {

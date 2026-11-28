@@ -376,14 +376,14 @@ impl Pool {
     }
 
     /// Sans signature, après l'échéance : fige le cours d'échéance sans régler et le renvoie (répétable).
-    /// À appeler par le robot dans les 24 h qui suivent chaque échéance : Reflector oublie ses cours ensuite.
+    /// À appeler par le robot dans les minutes qui suivent chaque échéance : l'oracle n'est plus lu 12 h après.
     /// 312 tant qu'aucun cours n'est lisible.
     pub fn record_fixing(env: Env, hedge_id: u64) -> i128 {
         hedge::record_fixing(&env, hedge_id)
     }
 
     /// Admin seul, après l'échéance : voie de secours quand le cours d'échéance est définitivement absent.
-    /// Réservée à l'admin : ouverte à tous, ce serait une option gratuite pour le perdant (attendre 24 h).
+    /// Réservée à l'admin : ouverte à tous, ce serait une option gratuite pour le perdant (attendre la limite de lecture de 12 h).
     /// Clôture à P&L nul (marge créditée au solde réclamable). Refus 209 si un cours existe ou peut encore arriver.
     /// Retourne le montant USDC crédité au propriétaire.
     pub fn settle_fallback(env: Env, hedge_id: u64) -> i128 {
@@ -394,8 +394,9 @@ impl Pool {
     /// montant de la facture en devise, via un échange USDC → devise sur Soroswap, dans une seule transaction.
     /// `max_usdc` : USDC maximum que la PME accepte de dépenser dans l'échange (refus 217 au-delà, rien n'est fait).
     /// `deadline` : date limite signée par la PME (timestamp du ledger), passée au routeur ; refus 220 au-delà.
-    /// Tout ou rien. Refus : 216 (pas de route pour la devise), 218 (déjà payé), 219 (couverture SellCurrency).
-    /// Retourne l'USDC dépensé dans l'échange. Possible en pause.
+    /// La PME verse `max_usdc` au contrat, qui fait l'échange (autorisation limitée au montant exact du devis, soldes
+    /// vérifiés : 223) et lui rend le reste. Tout ou rien. Refus : 216 (pas de route pour la devise), 218 (déjà
+    /// payé), 219 (couverture SellCurrency), 400 (pause). Retourne l'USDC dépensé dans l'échange.
     pub fn settle_and_pay(env: Env, hedge_id: u64, max_usdc: i128, deadline: u64) -> i128 {
         // appel à un routeur externe : la pause le bloque, `settle` reste ouvert
         admin::require_not_paused(&env);

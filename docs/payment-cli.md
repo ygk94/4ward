@@ -13,7 +13,7 @@ source .env.testnet          # ISSUER, USDC_SAC, POOL_ID, … du déploiement
 ```
 
 **Prix du mock frais avant `open_hedge`.** `forward_rate` lit le spot, refusé s'il a plus de 900 s (#302). Relancer `set_price` **juste avant `open_hedge`**.
-`settle` ne lit plus le spot mais le **fixing** : le cours en vigueur à l'échéance (`price(asset, maturity)` de l'oracle). Il faut donc un prix posé **dans les 900 s avant l'échéance** (le crash suffit), et rien à rafraîchir au moment du `settle`. Le mock doit être celui de `main` après le fixing (fonction `price` avec historique).
+`settle` ne lit plus le spot mais le **fixing** : la moyenne des 30 min avant l'échéance (version démo : le cours en vigueur à l'échéance, `price(asset, maturity)` de l'oracle). Il faut donc un prix posé **dans les 900 s avant l'échéance** (le crash suffit), et rien à rafraîchir au moment du `settle`. Le mock doit être celui de `main` après le fixing (fonction `price` avec historique).
 
 ```sh
 stellar contract invoke --id fx-mock-oracle --source-account fx-admin --network testnet -- \
@@ -66,7 +66,7 @@ Effets : transfert USDC Lucía → pool de la marge, événement `hedge_opened`,
 stellar contract invoke --id fx-mock-oracle --source-account fx-admin --network testnet -- \
   set_price --asset '{"Other":"MXN"}' --price 6160000000000          # +12 % : 0,0616
 ```
-(+8 % : `5940000000000`.) Aucun mouvement d'argent. **À faire avant l'échéance réelle** : avec le fixing, `settle` prend le cours en vigueur à l'échéance.
+(+8 % : `5940000000000`.) Aucun mouvement d'argent. **À faire avant l'échéance réelle** : avec le fixing, `settle` prend le cours de l'échéance (version démo : cours unique).
 
 ## 4. Règlement à l'échéance (n'importe quel compte)
 
@@ -87,7 +87,7 @@ stellar contract invoke --id fx-pool --source-account fx-admin --network testnet
   claim_for --owner fx-lucia             # sans signature (robot) : l'argent va toujours à la PME
 ```
 Retour : l'USDC versé (0 s'il n'y a rien, sans erreur). Événement `claimed` (propriétaire, montant). Possible en pause. Lectures : `claimable --owner …` (solde d'une PME) et `total_claimable` (somme de tous les soldes). La clôture anticipée (`close_early`, signée par la PME) verse toujours directement.
-Le cours utilisé est celui **en vigueur à l'échéance** s'il a au plus 15 minutes, sinon le premier publié dans l'heure qui suit, quel que soit le moment de l'appel. Tant qu'aucun cours n'est lisible : #312, la couverture reste ouverte. Régler (ou figer le cours) dans les 24 h : Reflector oublie ses cours ensuite.
+Le cours utilisé est la **moyenne des 30 minutes qui précèdent l'échéance** (6 relevés espacés de 300 s, borne de 2 %, médiane si la fenêtre est incohérente) ; avec moins de 4 relevés valides, le cours en vigueur à l'échéance s'il a au plus 15 minutes, sinon le premier publié dans l'heure qui suit ; quel que soit le moment de l'appel. Tant qu'aucun cours n'est lisible : #312, la couverture reste ouverte. Régler (ou figer le cours) dans les 12 h : l'oracle n'est plus lu ensuite. En version démo (échéances accélérées), cours unique, sans moyenne.
 
 ### Régler et payer le fournisseur en une transaction : `settle_and_pay`
 
@@ -122,7 +122,7 @@ Refus : #200, #201, #202 (pas encore échue), #312 (pas encore de cours, ou plus
 stellar contract invoke --id fx-pool --source-account fx-admin --network testnet -- \
   settle_fallback --hedge_id 0                           # signé par l'admin
 ```
-Refus #209 tant qu'un cours existe (figé ou lisible) ou peut encore être publié : utiliser `settle`, ou attendre la fin de l'heure qui suit l'échéance. Réservée à l'admin (relecture de Hugo, 25/11) : ouverte à tous, ce serait une option gratuite pour le perdant, qui n'aurait qu'à attendre que personne ne fige le cours pendant 24 h. D'où le robot, qui fige le cours (`record_fixing`) avant chaque règlement.
+Refus #209 tant qu'un cours existe (figé ou lisible) ou peut encore être publié : utiliser `settle`, ou attendre la fin de l'heure qui suit l'échéance. Réservée à l'admin (relecture de Hugo, 25/11) : ouverte à tous, ce serait une option gratuite pour le perdant, qui n'aurait qu'à attendre que personne ne fige le cours avant la limite de lecture (12 h). D'où le robot, qui fige le cours (`record_fixing`) avant chaque règlement.
 
 ### Clôture anticipée (avant l'échéance)
 
@@ -131,7 +131,7 @@ La PME peut sortir avant l'échéance (facture annulée, payée plus tôt) : `cl
 stellar contract invoke --id fx-pool --source-account fx-lucia --network testnet -- \
   close_early --hedge_id 0
 ```
-Clôture au prix du marché : taux de sortie = forward du jour pour la durée restante, dans le sens inverse (spread de 0,5 % contre la PME, comme à l'ouverture : c'est le frais de sortie). Même P&L borné et même versement que `settle` : le perdant paie, le pool libère sa réserve. Événement `hedge_closed_early` (taux de sortie, P&L, versement). Avec `--send=no`, la simulation donne le montant que la PME récupérerait (le front l'affiche avant de confirmer). À l'échéance ou après : `#206`, utiliser `settle`. Testé sur le testnet le 26/10 : cours inchangé, la PME récupère 4 958,16 sur 5 501,28 USDC (aller-retour des spreads ≈ 1 % du montant).
+Clôture au prix du marché : taux de sortie = forward du jour sans spread pour la durée restante, avec les taux figés à l'ouverture ; P&L borné à ±marge, puis frais de sortie = le spread figé à l'ouverture, prélevés après la borne (au-delà du plafond, la PME touche 2 × marge − frais). Le perdant paie, le pool libère sa réserve. Événement `hedge_closed_early` (taux de sortie, frais, P&L net, versement). Refus : `#222` avant 1 h de détention, `#224` dans les 30 dernières minutes, `#400` pendant la pause, `#314` cours qui vient de sauter de plus de 2 %, `#315` marché fermé. Avec `--send=no`, la simulation donne le montant que la PME récupérerait (le front l'affiche avant de confirmer). À l'échéance ou après : `#206`, utiliser `settle`. Testé sur le testnet le 26/10 (avant les frais après la borne) : cours inchangé, la PME récupère 4 958,16 sur 5 501,28 USDC (aller-retour des spreads ≈ 1 % du montant).
 
 ### Règlement automatique : le keeper
 
@@ -273,7 +273,8 @@ Les textes de `panic!` sont effacés dans le WASM déployé : le front ne reçoi
 | #400 `Paused` | Admin | Pool en pause : dépôts, ouvertures, clôture anticipée et paiement direct suspendus ; règlement et retraits ouverts |
 | #406-#410 | Admin | Déploiement (USDC sans 7 décimales) et mise à jour du code en deux temps : voir `AdminError` dans `admin.rs` |
 | #302 `StalePrice` au `settle` | Pricing | Aucun cours publié dans les 15 min avant l'échéance |
-| autres 300-311 | Pricing | voir `PricingError` dans `pricing.rs` |
+| autres 300-311, 313 | Pricing | voir `PricingError` dans `pricing.rs` |
+| #224 `TooCloseToMaturity` | Paiement | Plus de clôture anticipée dans les 30 dernières minutes : attendre le règlement |
 | `op_too_few_offers` | Path payment | Pas assez de liquidité sur le DEX pour ce montant |
 | `op_over_source_max` | Path payment | Le cours a bougé au-delà de `send-max` : relancer avec un devis à jour |
 | `op_underfunded` | Path payment | Solde USDC insuffisant pour payer le fournisseur |

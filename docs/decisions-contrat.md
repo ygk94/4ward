@@ -72,16 +72,24 @@ La capacité vaut zéro tant que le total des parts junior est sous le plancher.
 |---|---|
 | Mise à jour du code | En deux temps : annonce, puis application après 48 h (5 min dans la version démo). L'admin ou la garde peut annuler. Multisig au mainnet en plus (lot B10). |
 | Pause | Bloque aussi `close_early` et `settle_and_pay`. `settle`, `claim` et les retraits restent ouverts : l'argent revient toujours par le règlement à l'échéance. |
-| Couvertures très courtes | Durée minimale 1 jour, détention minimale 1 h avant `close_early`. Réglables par l'admin (`set_trading_rules`), prudentes par défaut. La détention minimale est figée à l'ouverture de chaque couverture : l'admin ne peut pas bloquer après coup la sortie des couvertures ouvertes. |
-| Fixing moyenné (branche de Lancelot) | Si un saut de plus de 2 % laisse moins de 4 relevés dans la borne, le fixing est la médiane des relevés de la fenêtre, plus « pas de fixing » : sinon la couverture finissait à P&L nul précisément pendant un mouvement fort. |
+| Couvertures très courtes | Durée minimale 1 jour (plancher réglable : 1 h, au-delà de la fenêtre du fixing), détention minimale 1 h avant `close_early`, pas de `close_early` dans les 30 dernières minutes (les relevés du fixing y sont déjà connus). Réglables par l'admin (`set_trading_rules`), prudentes par défaut. La détention minimale est figée à l'ouverture de chaque couverture : l'admin ne peut pas bloquer après coup la sortie des couvertures ouvertes. |
+| Fixing moyenné (branche de Lancelot) | Si un saut de plus de 2 % laisse moins de 4 relevés dans la borne, le fixing est la vraie médiane des relevés (moyenne des deux centraux), plus « pas de fixing » : sinon la couverture finissait à P&L nul précisément pendant un mouvement fort. Médiane symétrique : un saut à la hausse et un saut à la baisse pèsent pareil (la médiane basse ignorait une hausse et appliquait une baisse). Juste après l'échéance, on attend le relevé de l'échéance (10 min au plus) avant de calculer sans lui. |
 | Version démo | Échéances accélérées (`time_factor` > 1) : ni moyenne ni garde contre un cours aberrant, pour que le crash de la démonstration (saut voulu sur le mock-oracle) se règle au cours unique. Sans effet en production (`time_factor` vaut toujours 1). |
 | Cours aberrant | Devis, ouverture et `close_early` refusés (314) si le dernier cours s'écarte de plus de 2 % de la médiane des 30 dernières minutes. Même borne que le fixing moyenné. Un vrai saut est accepté après ~15 min. |
 | Week-end | Devis, ouverture et `close_early` refusés (315) du vendredi 21 h au dimanche 22 h UTC : Reflector republie le cours de clôture avec un horodatage neuf (constaté le 28/11/2026 sur testnet). Les jours fériés ne sont pas couverts. Le règlement d'une échéance tombée le week-end se fait au cours de clôture du vendredi. L'admin peut couper la règle pour la démo sur mock-oracle. |
 | Frais de sortie | Le spread figé à l'ouverture est prélevé après la borne à ±marge : au-delà du plafond, la sortie paie 2 × marge − frais, plus 2 × marge pile. |
-| Lecture tardive du cours | Plus de lecture de l'oracle 23 h après l'échéance : sans cours figé, voie de secours. Avant, le cours lu changeait avec l'heure de l'appel à l'approche des 24 h d'historique. |
-| Durée de conservation | Entrées d'une couverture gardées jusqu'à l'échéance + 23 h + 2 jours (au plus le maximum du réseau). |
+| Lecture tardive du cours | Plus de lecture de l'oracle 12 h après l'échéance : sans cours figé, voie de secours. Avant, le cours lu changeait avec l'heure de l'appel à l'approche de la fin de l'historique. Profondeur mesurée sur Reflector testnet le 28/11 : ~21 h (une mesure plus ancienne donnait ~12 h) ; à revérifier au mainnet. |
+| Durée de conservation | Entrées d'une couverture gardées jusqu'à l'échéance + 12 h + 2 jours, au moins 120 jours, au plus le maximum du réseau. |
 | `settle_and_pay` | La PME ne signe que des montants fixes (son maximum et sa date limite) ; le contrat fait l'échange avec une autorisation limitée au montant exact du devis, vérifie ses soldes ensuite (223) et rend le reste. |
 | Déploiement | Le constructeur refuse un USDC sans 7 décimales (406) et un spread au-delà de 5 % ; adresses USDC et oracle lisibles (`usdc()`, `oracle()`). |
+
+### Écarts assumés par rapport à la liste de correctifs du 25/11
+
+- Âge maximal du cours à l'ouverture : laissé à 600 s. La durée minimale, la détention minimale et la garde à 2 % couvrent l'arbitrage de latence.
+- Bornes sur les changements de taux : non faites. La sortie anticipée utilise les taux figés à l'ouverture ; reste la variante côté ouverture (taux faussés au moment d'ouvrir), couverte par la confiance dans l'admin et le multisig.
+- La pause ne bloque pas `settle` ni `record_fixing`, qui lisent l'oracle : bloquer le règlement retiendrait l'argent des PME, et le cours d'échéance est protégé par la moyenne et sa borne.
+- Appels à l'oracle qui renvoient un code au lieu de planter : seulement dans la moyenne et la garde du cours du moment (`try_price`) ; `lastprice` et le repli sur cours unique plantent encore sur un oracle en panne.
+- La garde peut maintenant suspendre `close_early` et `settle_and_pay` (avant, « on ne bloque jamais les sorties ») : l'argent revient toujours par `settle` à l'échéance. À réévaluer dans le dossier (TM-36).
 
 ### Ce qui reste ouvert
 

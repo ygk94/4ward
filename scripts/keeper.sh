@@ -92,7 +92,7 @@ claim_for() {
 }
 
 # Fige d'abord le cours d'échéance (record_fixing : la couverture reste réglable au bon cours même si le règlement
-# échoue ou passe plus tard, Reflector oubliant ses cours au bout de 24 h), règle la couverture, puis pousse le
+# échoue ou passe plus tard, l'oracle n'étant plus lu 12 h après l'échéance), règle la couverture, puis pousse le
 # versement à la PME. Si aucun cours n'existe plus (312 passé l'heure de grâce), passe par la voie de secours :
 # clôture sans gain ni perte, réservée à l'admin (SOURCE doit être l'admin) et refusée en 209 si un cours existe.
 settle() {

@@ -5,18 +5,20 @@
 //!        contrôle du plafond (pricing::check_cap),
 //!        marge = to_usdc(notional, locked_rate) × cap_bps / BPS, transférée owner → contrat,
 //!        vault::open_position(&hedge) (réserve la marge, exposition par devise), stockage (+ extend_ttl), événement.
-//! settle : après l'échéance, spot = pricing::settlement_fixing(maturity) (cours en vigueur à l'échéance) ; P&L = pnl(side, notional, locked, spot, marge)
+//! settle : après l'échéance, spot = pricing::settlement_fixing(maturity) (moyenne des ~30 min avant l'échéance, médiane
+//!        si la fenêtre est incohérente, cours unique si elle est trop maigre) ; P&L = pnl(side, notional, locked, spot, marge)
 //!        (écart notional × (spot − locked), signe selon Side, borné à ±marge) ; vault::close_position(&hedge) puis book_gain / book_loss ;
 //!        marge ± P&L **crédités** au solde réclamable du propriétaire (rien ne lui est envoyé) ; settled = true ; événement.
 //! claim / claim_for : versent au propriétaire tout son solde réclamable (claim : signé par lui ; claim_for : sans
 //!        signature, pour le robot). Le règlement ne dépend ainsi jamais du compte de la PME : une ligne USDC supprimée
 //!        ou un compte bloqué n'empêche pas de régler, et ne retarde que son propre versement.
-//! close_early : avant l'échéance, le propriétaire seul, pas pendant la pause, pas avant `min_hold_secs` de détention.
+//! close_early : avant l'échéance (pas dans les 30 dernières minutes), le propriétaire seul, pas pendant la pause, pas
+//!        avant `min_hold_secs` de détention.
 //!        Clôture au prix du marché : forward du jour sans spread pour la durée restante, avec les taux figés à
 //!        l'ouverture ; P&L borné à ±marge, puis frais de sortie (le spread figé à l'ouverture) prélevés après la
 //!        borne, pour qu'ils ne soient jamais absorbés par le plafond. Le perdant paie, le pool libère sa réserve.
 //! record_fixing : après l'échéance, sans signature, fige le cours d'échéance (pricing::record_fixing) pour que la
-//!        couverture reste réglable après l'oubli de l'historique de l'oracle (~24 h sur Reflector). Pour le robot.
+//!        couverture reste réglable : l'oracle n'est plus lu 12 h après l'échéance (`FIXING_READ_LIMIT_SECS`). Pour le robot.
 //! settle_fallback : après l'échéance, admin seul, si aucun cours n'existe ni ne peut plus arriver
 //!        (pricing::fixing_missing) : clôture à P&L nul, marge rendue. Sinon refus 209.
 //! Ensuite, côté front : path payment USDC → devise vers `supplier` pour exactement `notional`.
@@ -93,7 +95,15 @@ pub enum HedgeError {
     /// `settle_and_pay` : le routeur n'a pas pris ou rendu ce qui était prévu (USDC pris au-delà du devis, ou devise
     /// reçue différente du notionnel). Rien n'est fait.
     SwapMismatch = 223,
+    /// `close_early` dans les 30 dernières minutes avant l'échéance : la plupart des relevés du fixing moyenné sont
+    /// déjà connus, sortir au cours du moment ou attendre la moyenne serait un choix gratuit. Attendre `settle`.
+    TooCloseToMaturity = 224,
 }
+
+/// Plancher de la durée minimale réglable : la fenêtre du fixing moyenné (25 min) plus une marge. En dessous, une
+/// couverture se réglerait sur des cours déjà connus à son ouverture.
+pub const MIN_DURATION_FLOOR_SECS: u64 = 3_600;
+
 
 /// Règles de négociation (admin, `set_trading_rules`). Valeurs par défaut prudentes tant que rien n'est posé.
 #[contracttype]
@@ -106,10 +116,14 @@ pub struct TradingRules {
     pub min_hold_secs: u64,
     /// Refuser devis, ouvertures et clôtures anticipées marché fermé (week-end). Défaut : oui.
     pub market_hours: bool,
+    /// Pas de `close_early` dans ce délai avant l'échéance (224) : la plupart des relevés du fixing moyenné y sont
+    /// déjà connus. 0 = sans limite. Défaut : 30 min (fenêtre du fixing + 5 min). Sans effet en démo (pas de moyenne).
+    pub no_close_before_maturity_secs: u64,
 }
 
 impl TradingRules {
-    pub const DEFAULT: TradingRules = TradingRules { min_duration_secs: 86_400, min_hold_secs: 3_600, market_hours: true };
+    pub const DEFAULT: TradingRules =
+        TradingRules { min_duration_secs: 86_400, min_hold_secs: 3_600, market_hours: true, no_close_before_maturity_secs: 1_800 };
 }
 
 /// L'admin a changé les règles de négociation.
@@ -119,6 +133,7 @@ pub struct TradingRulesSet {
     pub min_duration_secs: u64,
     pub min_hold_secs: u64,
     pub market_hours: bool,
+    pub no_close_before_maturity_secs: u64,
 }
 
 /// Clés de stockage de Paiement (à part de `DataKey`, partagé).
@@ -432,7 +447,7 @@ pub(crate) fn settle(env: &Env, hedge_id: u64) -> i128 {
 }
 
 /// Fige le cours d'échéance d'une couverture échue, sans la régler, et le renvoie. Sans signature (robot).
-/// Reflector oublie ses cours au bout d'environ 24 h : appelé peu après l'échéance, il garantit que la couverture
+/// L'oracle n'est plus lu 12 h après l'échéance : appelé peu après l'échéance, il garantit que la couverture
 /// reste réglable au bon cours même si `settle` passe plus tard. Répétable (renvoie le cours déjà figé).
 /// Erreurs : `UnknownHedge`, `AlreadySettled`, `NotMatured`, et `NoFixing` (312) tant qu'aucun cours n'est lisible.
 pub(crate) fn record_fixing(env: &Env, hedge_id: u64) -> i128 {
@@ -450,7 +465,7 @@ pub(crate) fn record_fixing(env: &Env, hedge_id: u64) -> i128 {
 /// Retourne le montant USDC versé (la marge).
 pub(crate) fn settle_fallback(env: &Env, hedge_id: u64) -> i128 {
     // réservée à l'admin (relecture de Hugo, 25/11) : ouverte à tous, ce serait une option gratuite pour le perdant,
-    // qui n'aurait qu'à attendre que personne ne fige le cours pendant 24 h
+    // qui n'aurait qu'à attendre que personne ne fige le cours avant la limite de lecture
     crate::admin(env).require_auth();
     let key = DataKey::Hedge(hedge_id);
     let mut hedge = load_open(env, &key);
@@ -481,6 +496,10 @@ pub(crate) fn close_early(env: &Env, hedge_id: u64) -> i128 {
         panic_with_error!(env, HedgeError::AlreadyMatured);
     }
     let factor = time_factor(env) as u64;
+    // version démo (échéances accélérées) : pas de fixing moyenné, donc pas de fenêtre à protéger
+    if factor == 1 && hedge.maturity - now < trading_rules(env).no_close_before_maturity_secs {
+        panic_with_error!(env, HedgeError::TooCloseToMaturity);
+    }
     // détention minimale, en durée annoncée (couverture ouverte avant ce contrôle : pas d'heure d'ouverture connue)
     if let Some(open) = pricing::open_rates(env, hedge_id) {
         // règle figée à l'ouverture : l'admin ne peut pas bloquer après coup la sortie des couvertures ouvertes
@@ -718,11 +737,16 @@ pub(crate) fn trading_rules(env: &Env) -> TradingRules {
     env.storage().instance().get(&HedgeKey::Rules).unwrap_or(TradingRules::DEFAULT)
 }
 
-/// Admin : pose les règles de négociation. Durée minimale ou détention minimale au-delà d'un an : refus 215.
+/// Admin : pose les règles de négociation. Durée minimale sous `MIN_DURATION_FLOOR_SECS` (1 h) ou au-delà d'un an,
+/// détention minimale au-delà d'un an : refus 215.
 /// Désactiver les heures de marché n'a de sens qu'avec le mock-oracle de la démo (prix posés à la main).
 pub(crate) fn set_trading_rules(env: &Env, rules: &TradingRules) {
     crate::admin(env).require_auth();
-    if rules.min_duration_secs > pricing::SECS_PER_YEAR || rules.min_hold_secs > pricing::SECS_PER_YEAR {
+    if rules.min_duration_secs < MIN_DURATION_FLOOR_SECS
+        || rules.min_duration_secs > pricing::SECS_PER_YEAR
+        || rules.min_hold_secs > pricing::SECS_PER_YEAR
+        || rules.no_close_before_maturity_secs > pricing::SECS_PER_YEAR
+    {
         panic_with_error!(env, HedgeError::InvalidLimit);
     }
     env.storage().instance().set(&HedgeKey::Rules, rules);
@@ -730,6 +754,7 @@ pub(crate) fn set_trading_rules(env: &Env, rules: &TradingRules) {
         min_duration_secs: rules.min_duration_secs,
         min_hold_secs: rules.min_hold_secs,
         market_hours: rules.market_hours,
+        no_close_before_maturity_secs: rules.no_close_before_maturity_secs,
     }
     .publish(env);
 }
@@ -738,7 +763,7 @@ pub(crate) fn set_trading_rules(env: &Env, rules: &TradingRules) {
 /// signature. Les tests des valeurs par défaut ne l'appellent pas.
 #[cfg(test)]
 pub(crate) fn relax_rules_for_tests(env: &Env, pool: &Address) {
-    let relaxed = TradingRules { min_duration_secs: 0, min_hold_secs: 0, market_hours: false };
+    let relaxed = TradingRules { min_duration_secs: 0, min_hold_secs: 0, market_hours: false, no_close_before_maturity_secs: 0 };
     env.as_contract(pool, || env.storage().instance().set(&HedgeKey::Rules, &relaxed));
 }
 

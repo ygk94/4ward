@@ -689,15 +689,28 @@ mod pricing_tests {
         let (env, pool, oracle) = setup_mock_oracle();
         let m = T0 + 3_000;
         let s = MXN_SPOT;
-        // trop de relevés hors de la borne : médiane basse des six relevés (avant : aucun fixing, P&L annulé)
+        // trop de relevés hors de la borne : médiane des six relevés (avant : aucun fixing, P&L annulé)
         window(&env, &oracle, m, [s, s + s / 10, s, s + s / 10, s, s + s / 5]);
         env.ledger().set_timestamp(m + 10);
-        assert_eq!(read(&env, &pool, m), FixingRead::Found(s));
-        // saut de 3 % au milieu de la fenêtre (trois relevés de chaque côté) : un fixing quand même
-        let m2 = m + 7_200;
-        window(&env, &oracle, m2, [s, s, s, s * 103 / 100, s * 103 / 100, s * 103 / 100]);
-        env.ledger().set_timestamp(m2 + 10);
-        assert!(matches!(read(&env, &pool, m2), FixingRead::Found(_)));
+        assert_eq!(read(&env, &pool, m), FixingRead::Found(s + (s / 10) / 2));
+    }
+
+    /// Saut de 10 % au milieu de la fenêtre (trois relevés de chaque côté) : la médiane prend la moitié du saut,
+    /// à la hausse comme à la baisse. Avec la médiane basse, la hausse était ignorée et la baisse appliquée en
+    /// entier : la couverture d'un importateur ne payait rien sur un mouvement contre lui (relecture du 28/11).
+    #[test]
+    fn pricing_twap_split_window_is_symmetric() {
+        let (env, pool, oracle) = setup_mock_oracle();
+        let s = MXN_SPOT;
+        let up = T0 + 3_000;
+        window(&env, &oracle, up, [s, s, s, s * 110 / 100, s * 110 / 100, s * 110 / 100]);
+        env.ledger().set_timestamp(up + 10);
+        let FixingRead::Found(f_up) = read(&env, &pool, up) else { panic!("fixing attendu") };
+        let down = up + 7_200;
+        window(&env, &oracle, down, [s, s, s, s * 90 / 100, s * 90 / 100, s * 90 / 100]);
+        env.ledger().set_timestamp(down + 10);
+        let FixingRead::Found(f_down) = read(&env, &pool, down) else { panic!("fixing attendu") };
+        assert_eq!((f_up - s, s - f_down), (s / 20, s / 20));
     }
 
     /// Moins de 4 relevés dans la fenêtre : repli sur le cours unique (lecture B1).
@@ -724,11 +737,11 @@ mod pricing_tests {
         assert_eq!(client.price(&mxn, &T0), None);
     }
 
-    /// Passé 23 h après l'échéance, l'oracle n'est plus lu (`FIXING_READ_LIMIT_SECS`) : sans cours figé, le cours
-    /// est absent, même si l'historique de l'oracle l'a encore. Avant, entre 23 h 35 et 25 h, le cours lu changeait
-    /// avec l'heure de l'appel (moyenne partielle, puis cours unique, puis cours de l'heure suivante).
+    /// Passé 12 h après l'échéance, l'oracle n'est plus lu (`FIXING_READ_LIMIT_SECS`) : sans cours figé, le cours
+    /// est absent, même si l'historique de l'oracle l'a encore. Avant, à l'approche de la fin de l'historique, le
+    /// cours lu changeait avec l'heure de l'appel (moyenne partielle, puis cours unique, puis cours suivant).
     #[test]
-    fn pricing_fixing_not_read_after_23_hours() {
+    fn pricing_fixing_not_read_after_the_read_limit() {
         let (env, pool, oracle) = setup_mock_oracle();
         let maturity = T0 + 3_600;
         mock_price_at(&env, &oracle, maturity, MXN_SPOT);
@@ -2833,6 +2846,59 @@ mod audit_fixes {
         assert_eq!(paid, 2 * h.margin, "crash au-delà du plafond : la PME touche tout le plafond");
     }
 
+    // -- Relevé de l'échéance pas encore publié (comportement de Reflector) --
+
+    /// Oracle de test qui, comme Reflector, ne renvoie que le relevé de la période de 300 s demandée (rien tant
+    /// qu'elle n'est pas publiée), contrairement au mock-oracle qui renvoie le dernier cours connu.
+    #[soroban_sdk::contract]
+    struct PeriodOracle;
+    #[soroban_sdk::contractimpl]
+    impl PeriodOracle {
+        pub fn decimals(_env: Env) -> u32 {
+            14
+        }
+        pub fn publish(env: Env, period: u64, price: i128) {
+            env.storage().persistent().set(&period, &price);
+        }
+        pub fn price(env: Env, _asset: crate::pricing::Asset, timestamp: u64) -> Option<crate::pricing::PriceData> {
+            let period = timestamp / 300 * 300;
+            env.storage().persistent().get(&period).map(|price| crate::pricing::PriceData { price, timestamp: period })
+        }
+        pub fn lastprice(_env: Env, _asset: crate::pricing::Asset) -> Option<crate::pricing::PriceData> {
+            None
+        }
+    }
+
+    #[test]
+    fn fixing_waits_for_the_maturity_print() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let admin = Address::generate(&env);
+        let usdc = env.register_stellar_asset_contract_v2(admin.clone()).address();
+        let oracle = env.register(PeriodOracle, ());
+        let pool = env.register(Pool, (&admin, &usdc, &oracle, 50u32));
+        let m = WED;
+        let o = PeriodOracleClient::new(&env, &oracle);
+        for k in 1..6u64 {
+            o.publish(&(m - k * 300), &SPOT_0);
+        }
+        let read = || env.as_contract(&pool, || crate::pricing::read_fixing(&env, &Symbol::new(&env, "MXN"), m));
+        // période de l'échéance pas encore publiée : on attend (5 relevés suffiraient à une moyenne)
+        env.ledger().set_timestamp(m + 10);
+        assert_eq!(read(), crate::pricing::FixingRead::Pending);
+        // publiée : moyenne des 6 relevés
+        o.publish(&m, &(SPOT_0 + 6_000_000_000));
+        assert_eq!(read(), crate::pricing::FixingRead::Found(SPOT_0 + 1_000_000_000));
+        // jamais publiée : passé le délai, moyenne des 5 autres
+        let m2 = m + 3_600;
+        for k in 1..6u64 {
+            o.publish(&(m2 - k * 300), &SPOT_0);
+        }
+        env.ledger().set_timestamp(m2 + crate::pricing::TWAP_PUBLICATION_DELAY_SECS);
+        let read2 = || env.as_contract(&pool, || crate::pricing::read_fixing(&env, &Symbol::new(&env, "MXN"), m2));
+        assert_eq!(read2(), crate::pricing::FixingRead::Found(SPOT_0));
+    }
+
     // -- TM-18 : réglages du déploiement --
 
     #[soroban_sdk::contract]
@@ -2871,7 +2937,7 @@ mod audit_fixes {
         s.pool.set_trading_rules(&TradingRules::DEFAULT);
         assert_eq!(
             s.pool.trading_rules(),
-            TradingRules { min_duration_secs: 86_400, min_hold_secs: 3_600, market_hours: true }
+            TradingRules { min_duration_secs: 86_400, min_hold_secs: 3_600, market_hours: true, no_close_before_maturity_secs: 1_800 }
         );
     }
 
@@ -2903,12 +2969,31 @@ mod audit_fixes {
     }
 
     #[test]
+    fn early_close_refused_in_the_last_30_minutes() {
+        let s = setup();
+        fund_pool(&s);
+        strict(&s);
+        let id = open_days(&s, 1);
+        let maturity = s.pool.get_hedge(&id).unwrap().maturity;
+        s.env.ledger().set_timestamp(maturity - 1_800 + 1);
+        set_spot(&s, SPOT_0);
+        assert_eq!(s.pool.try_close_early(&id), Err(Ok(contract_err(HedgeError::TooCloseToMaturity as u32))));
+        s.env.ledger().set_timestamp(maturity - 1_800);
+        set_spot(&s, SPOT_0);
+        s.pool.close_early(&id);
+    }
+
+    #[test]
     fn trading_rules_bounds_and_admin_only() {
         let s = setup();
         let year = crate::pricing::SECS_PER_YEAR;
-        let bad = TradingRules { min_duration_secs: year + 1, min_hold_secs: 0, market_hours: true };
-        assert_eq!(s.pool.try_set_trading_rules(&bad), Err(Ok(contract_err(HedgeError::InvalidLimit as u32))));
-        let r = TradingRules { min_duration_secs: 7 * 86_400, min_hold_secs: 600, market_hours: false };
+        let invalid = Err(Ok(contract_err(HedgeError::InvalidLimit as u32)));
+        let bad = TradingRules { min_duration_secs: year + 1, ..TradingRules::DEFAULT };
+        assert_eq!(s.pool.try_set_trading_rules(&bad), invalid);
+        // plancher : sous 1 h, une couverture se réglerait sur des cours connus à l'ouverture
+        let short = TradingRules { min_duration_secs: crate::hedge::MIN_DURATION_FLOOR_SECS - 1, ..TradingRules::DEFAULT };
+        assert_eq!(s.pool.try_set_trading_rules(&short), invalid);
+        let r = TradingRules { min_duration_secs: 7 * 86_400, min_hold_secs: 600, market_hours: false, no_close_before_maturity_secs: 900 };
         s.pool.set_trading_rules(&r);
         assert_eq!(s.env.auths()[0].0, s.admin);
         assert_eq!(s.pool.trading_rules(), r);
