@@ -685,15 +685,19 @@ mod pricing_tests {
 
     /// Cours éparpillés (moins de 4 dans la borne) : pas de fixing, puis constat d'absence.
     #[test]
-    fn pricing_twap_inconsistent_window_has_no_fixing() {
+    fn pricing_twap_inconsistent_window_settles_at_the_median() {
         let (env, pool, oracle) = setup_mock_oracle();
         let m = T0 + 3_000;
         let s = MXN_SPOT;
+        // trop de relevés hors de la borne : médiane basse des six relevés (avant : aucun fixing, P&L annulé)
         window(&env, &oracle, m, [s, s + s / 10, s, s + s / 10, s, s + s / 5]);
         env.ledger().set_timestamp(m + 10);
-        assert_eq!(read(&env, &pool, m), FixingRead::Pending);
-        env.ledger().set_timestamp(m + FIXING_GRACE_SECS);
-        assert_eq!(read(&env, &pool, m), FixingRead::Missing);
+        assert_eq!(read(&env, &pool, m), FixingRead::Found(s));
+        // saut de 3 % au milieu de la fenêtre (trois relevés de chaque côté) : un fixing quand même
+        let m2 = m + 7_200;
+        window(&env, &oracle, m2, [s, s, s, s * 103 / 100, s * 103 / 100, s * 103 / 100]);
+        env.ledger().set_timestamp(m2 + 10);
+        assert!(matches!(read(&env, &pool, m2), FixingRead::Found(_)));
     }
 
     /// Moins de 4 relevés dans la fenêtre : repli sur le cours unique (lecture B1).
@@ -2777,6 +2781,56 @@ mod audit_fixes {
             invoke: &MockAuthInvoke { contract: &s.pool.address, fn_name: "propose_upgrade", args: (h.clone(),).into_val(&s.env), sub_invokes: &[] },
         }]);
         assert!(s.pool.try_propose_upgrade(&h).is_err());
+    }
+
+    #[test]
+    fn admin_change_drops_the_pending_upgrade() {
+        let s = setup();
+        let h = BytesN::from_array(&s.env, &[7u8; 32]);
+        s.pool.propose_upgrade(&h);
+        let new_admin = Address::generate(&s.env);
+        s.pool.propose_admin(&new_admin);
+        s.pool.accept_admin();
+        assert_eq!(s.pool.pending_upgrade(), None);
+        advance(&s, UPGRADE_DELAY_SECS);
+        assert_eq!(s.pool.try_upgrade(&h), Err(Ok(contract_err(AdminError::NoPendingUpgrade as u32))));
+    }
+
+    #[test]
+    fn min_hold_is_frozen_at_open() {
+        let s = setup();
+        fund_pool(&s);
+        strict(&s);
+        let id = open_days(&s, 30);
+        // l'admin durcit la règle après l'ouverture : la couverture garde la règle de son ouverture
+        s.pool.set_trading_rules(&TradingRules { min_hold_secs: crate::pricing::SECS_PER_YEAR, ..TradingRules::DEFAULT });
+        advance(&s, 3_600);
+        set_spot(&s, SPOT_0);
+        s.pool.close_early(&id);
+    }
+
+    /// Version démo, échéances accélérées : pas de moyenne ni de garde de cours, le crash de la démonstration
+    /// (saut voulu sur le mock-oracle) se règle au cours unique, comme avant.
+    #[test]
+    #[cfg(feature = "demo")]
+    fn demo_crash_settles_at_the_crash_price() {
+        let s = setup();
+        fund_pool(&s);
+        s.pool.set_time_factor(&25_920);
+        let mxn = Symbol::new(&s.env, "MXN");
+        for _ in 0..6 {
+            advance(&s, 300);
+            set_spot(&s, SPOT_0);
+        }
+        let id = s.pool.open_hedge(&s.lucia, &s.supplier, &mxn, &Side::BuyCurrency, &NOTIONAL, &(90 * 86_400), &1000, &None);
+        let h = s.pool.get_hedge(&id).unwrap();
+        // crash +12 % juste avant l'échéance : devis toujours possible (pas de garde en démo)
+        s.env.ledger().set_timestamp(h.maturity - 10);
+        set_spot(&s, SPOT_0 * 112 / 100);
+        s.pool.quote(&mxn, &Side::BuyCurrency, &NOTIONAL, &(90 * 86_400), &1000);
+        s.env.ledger().set_timestamp(h.maturity + 10);
+        let paid = s.pool.settle(&id);
+        assert_eq!(paid, 2 * h.margin, "crash au-delà du plafond : la PME touche tout le plafond");
     }
 
     // -- TM-18 : réglages du déploiement --

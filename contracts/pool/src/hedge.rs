@@ -483,7 +483,8 @@ pub(crate) fn close_early(env: &Env, hedge_id: u64) -> i128 {
     let factor = time_factor(env) as u64;
     // détention minimale, en durée annoncée (couverture ouverte avant ce contrôle : pas d'heure d'ouverture connue)
     if let Some(open) = pricing::open_rates(env, hedge_id) {
-        if now.saturating_sub(open.opened_at).saturating_mul(factor) < trading_rules(env).min_hold_secs {
+        // règle figée à l'ouverture : l'admin ne peut pas bloquer après coup la sortie des couvertures ouvertes
+        if now.saturating_sub(open.opened_at).saturating_mul(factor) < open.min_hold_secs {
             panic_with_error!(env, HedgeError::HoldTooShort);
         }
     }

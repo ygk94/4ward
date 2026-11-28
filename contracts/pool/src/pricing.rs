@@ -133,6 +133,8 @@ pub struct OpenRates {
     pub spread: u32,
     /// Heure d'ouverture (timestamp du ledger), pour la durée minimale de détention avant `close_early`.
     pub opened_at: u64,
+    /// Détention minimale en vigueur à l'ouverture : un changement de règle ensuite ne touche pas cette couverture.
+    pub min_hold_secs: u64,
 }
 
 /// Année de 365 jours (convention ACT/365 simplifiée) : t = durée / SECS_PER_YEAR.
@@ -197,7 +199,8 @@ pub(crate) fn quote(
     check_cap(env, currency, cap_bps);
     env.storage().instance().extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND_TO);
     let spot = spot(env, currency);
-    let forward_rate = forward_rate(env, currency, side, duration_secs);
+    // même spot que celui affiché : un seul passage par l'oracle et par ses gardes
+    let forward_rate = forward_with(env, spot, side, duration_secs, &current_rates(env, currency));
     let usdc_cost = to_usdc(env, notional, forward_rate);
     let margin = margin_for(env, usdc_cost, cap_bps);
     Quote { spot, forward_rate, usdc_cost, margin }
@@ -281,6 +284,10 @@ pub fn market_closed(ts: u64) -> bool {
 /// qui le précèdent (mêmes pas, même validité et même borne que le fixing en moyenne). Moins de `TWAP_MIN_SAMPLES`
 /// relevés (historique trop court) : pas de contrôle. Refus `SpotDeviates` (314) au-delà de `TWAP_BAND_BPS`.
 fn check_spot_deviation(env: &Env, client: &OracleClient, asset: &Asset, last: &PriceData) {
+    // version démo (`time_factor` > 1) : le crash de la démonstration est un saut voulu sur le mock-oracle
+    if crate::hedge::time_factor(env) > 1 {
+        return;
+    }
     let mut prices = [0i128; TWAP_SAMPLES];
     prices[0] = last.price;
     let mut n = 1usize;
@@ -330,23 +337,30 @@ enum Twap {
     /// Moins de `TWAP_MIN_SAMPLES` relevés dans la fenêtre (historique trop court, oracle muet) :
     /// on se replie sur la lecture d'un cours unique.
     Thin,
-    /// Assez de relevés, mais moins de `TWAP_MIN_SAMPLES` dans la borne de la médiane : cours
-    /// incohérents, aucun fixing (pas de repli sur un cours unique, qui serait manipulable).
-    Inconsistent,
 }
 
 /// Moyenne des cours de la fenêtre qui se termine à l'échéance (lecture seule).
 /// Relevé k (k = 0…`TWAP_SAMPLES` − 1) : cours en vigueur à `maturity − k × FIXING_STEP_SECS`, valide
 /// s'il est positif et a au plus `MAX_FIXING_AGE_SECS` à cet instant. Les relevés à plus de
-/// `TWAP_BAND_BPS` de la médiane sont écartés ; la moyenne (arrondie vers le bas) porte sur le reste.
+/// `TWAP_BAND_BPS` de la médiane sont écartés ; la moyenne (arrondie vers le bas) porte sur le reste. S'il reste
+/// moins de `TWAP_MIN_SAMPLES` relevés dans la borne (saut de plus de 2 % dans la fenêtre), le fixing est la
+/// médiane de tous les relevés : robuste et déterministe. Avant, aucun fixing : la couverture finissait en voie de
+/// secours à P&L nul précisément pendant un mouvement fort (dévaluation, réouverture du dimanche), ce qui annulait
+/// la protection et permettait de parier sur un saut en plaçant l'échéance (relecture du 28/11).
+/// Version démo (`time_factor` > 1) : pas de moyenne, une couverture de démo vit 5 minutes réelles et la fenêtre
+/// de 25 minutes effacerait le crash de la démonstration ; repli sur le cours unique.
 /// Le même cours peut compter pour plusieurs relevés : c'est le cours en vigueur, comme une moyenne
 /// pondérée par le temps.
 fn read_twap(env: &Env, client: &OracleClient, asset: &Asset, maturity: u64) -> Twap {
+    if crate::hedge::time_factor(env) > 1 {
+        return Twap::Thin;
+    }
     let mut prices = [0i128; TWAP_SAMPLES];
     let mut n = 0usize;
     for k in 0..TWAP_SAMPLES {
         let Some(ts) = maturity.checked_sub(k as u64 * FIXING_STEP_SECS) else { break };
-        if let Some(d) = client.price(asset, &ts) {
+        // relevé illisible (appel en échec) : compté comme absent, comme dans la garde du cours du moment
+        if let Ok(Ok(Some(d))) = client.try_price(asset, &ts) {
             if d.price > 0 && d.timestamp <= ts && ts - d.timestamp <= MAX_FIXING_AGE_SECS {
                 prices[n] = d.price;
                 n += 1;
@@ -372,7 +386,7 @@ fn read_twap(env: &Env, client: &OracleClient, asset: &Asset, maturity: u64) -> 
         }
     }
     if (kept as usize) < TWAP_MIN_SAMPLES {
-        return Twap::Inconsistent;
+        return Twap::Price(median);
     }
     Twap::Price(sum / kept)
 }
@@ -380,8 +394,7 @@ fn read_twap(env: &Env, client: &OracleClient, asset: &Asset, maturity: u64) -> 
 /// Lecture seule (rien n'est écrit). Plus de `FIXING_READ_LIMIT_SECS` après l'échéance : `Missing`, sans lire
 /// l'oracle. Sinon, dans l'ordre :
 /// 0. la moyenne de la fenêtre de ~30 min qui se termine à l'échéance (`read_twap`), si au moins
-///    `TWAP_MIN_SAMPLES` relevés y sont valides. Si la fenêtre a assez de relevés mais trop sont hors de
-///    la borne, aucun fixing : `Pending`, puis `Missing` (règlement de secours) ;
+///    `TWAP_MIN_SAMPLES` relevés y sont valides (médiane si trop sont hors de la borne) ;
 /// Sinon (fenêtre trop maigre), repli sur un cours unique :
 /// 1. le cours en vigueur à l'échéance, s'il est positif et a au plus `MAX_FIXING_AGE_SECS` à l'échéance ;
 /// 2. sinon le premier cours publié dans ]maturity, maturity + `FIXING_GRACE_SECS`], cherché par pas de
@@ -401,12 +414,8 @@ pub(crate) fn read_fixing(env: &Env, currency: &Symbol, maturity: u64) -> Fixing
     }
 
     if maturity <= now {
-        match read_twap(env, &client, &asset, maturity) {
-            Twap::Price(p) => return FixingRead::Found(p),
-            Twap::Inconsistent => {
-                return if now < deadline { FixingRead::Pending } else { FixingRead::Missing };
-            }
-            Twap::Thin => {}
+        if let Twap::Price(p) = read_twap(env, &client, &asset, maturity) {
+            return FixingRead::Found(p);
         }
         if let Some(d) = client.price(&asset, &maturity) {
             if d.price > 0 && d.timestamp <= maturity && maturity - d.timestamp <= MAX_FIXING_AGE_SECS {
@@ -513,7 +522,7 @@ pub(crate) fn fixing_missing(env: &Env, hedge_id: u64, currency: &Symbol, maturi
 /// couverture à l'utilisateur, exploitable en répétant de petites couvertures.
 pub(crate) fn forward_rate(env: &Env, currency: &Symbol, side: Side, duration_secs: u64) -> i128 {
     let r = current_rates(env, currency);
-    forward_with(env, currency, side, duration_secs, &r)
+    forward_with(env, spot(env, currency), side, duration_secs, &r)
 }
 
 /// Taux et spread en vigueur maintenant.
@@ -523,15 +532,15 @@ fn current_rates(env: &Env, currency: &Symbol) -> OpenRates {
         r_dev: rate(env, currency) as u32,
         spread: env.storage().instance().get(&DataKey::SpreadBps).unwrap(),
         opened_at: env.ledger().timestamp(),
+        min_hold_secs: crate::hedge::trading_rules(env).min_hold_secs,
     }
 }
 
-/// Forward au spot du jour avec les taux et le spread donnés (voir `forward_rate`).
-fn forward_with(env: &Env, currency: &Symbol, side: Side, duration_secs: u64, r: &OpenRates) -> i128 {
+/// Forward au spot `s` avec les taux et le spread donnés (voir `forward_rate`).
+fn forward_with(env: &Env, s: i128, side: Side, duration_secs: u64, r: &OpenRates) -> i128 {
     if duration_secs > SECS_PER_YEAR {
         panic_with_error!(env, PricingError::DurationTooLong);
     }
-    let s = spot(env, currency);
     let year = crate::BPS * SECS_PER_YEAR as i128;
     let duration = duration_secs as i128;
     let num = year + r.r_usd as i128 * duration;
@@ -568,7 +577,7 @@ pub(crate) fn open_rates(env: &Env, hedge_id: u64) -> Option<OpenRates> {
 pub(crate) fn exit_quote(env: &Env, hedge_id: u64, currency: &Symbol, remaining_secs: u64) -> (i128, u32) {
     let r = open_rates(env, hedge_id).unwrap_or_else(|| current_rates(env, currency));
     let mid = OpenRates { spread: 0, ..r.clone() };
-    (forward_with(env, currency, Side::BuyCurrency, remaining_secs, &mid), r.spread)
+    (forward_with(env, spot(env, currency), Side::BuyCurrency, remaining_secs, &mid), r.spread)
 }
 
 /// Efface les taux figés d'une couverture close.

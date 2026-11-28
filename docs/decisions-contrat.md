@@ -72,7 +72,9 @@ La capacité vaut zéro tant que le total des parts junior est sous le plancher.
 |---|---|
 | Mise à jour du code | En deux temps : annonce, puis application après 48 h (5 min dans la version démo). L'admin ou la garde peut annuler. Multisig au mainnet en plus (lot B10). |
 | Pause | Bloque aussi `close_early` et `settle_and_pay`. `settle`, `claim` et les retraits restent ouverts : l'argent revient toujours par le règlement à l'échéance. |
-| Couvertures très courtes | Durée minimale 1 jour, détention minimale 1 h avant `close_early`. Réglables par l'admin (`set_trading_rules`), prudentes par défaut. |
+| Couvertures très courtes | Durée minimale 1 jour, détention minimale 1 h avant `close_early`. Réglables par l'admin (`set_trading_rules`), prudentes par défaut. La détention minimale est figée à l'ouverture de chaque couverture : l'admin ne peut pas bloquer après coup la sortie des couvertures ouvertes. |
+| Fixing moyenné (branche de Lancelot) | Si un saut de plus de 2 % laisse moins de 4 relevés dans la borne, le fixing est la médiane des relevés de la fenêtre, plus « pas de fixing » : sinon la couverture finissait à P&L nul précisément pendant un mouvement fort. |
+| Version démo | Échéances accélérées (`time_factor` > 1) : ni moyenne ni garde contre un cours aberrant, pour que le crash de la démonstration (saut voulu sur le mock-oracle) se règle au cours unique. Sans effet en production (`time_factor` vaut toujours 1). |
 | Cours aberrant | Devis, ouverture et `close_early` refusés (314) si le dernier cours s'écarte de plus de 2 % de la médiane des 30 dernières minutes. Même borne que le fixing moyenné. Un vrai saut est accepté après ~15 min. |
 | Week-end | Devis, ouverture et `close_early` refusés (315) du vendredi 21 h au dimanche 22 h UTC : Reflector republie le cours de clôture avec un horodatage neuf (constaté le 28/11/2026 sur testnet). Les jours fériés ne sont pas couverts. Le règlement d'une échéance tombée le week-end se fait au cours de clôture du vendredi. L'admin peut couper la règle pour la démo sur mock-oracle. |
 | Frais de sortie | Le spread figé à l'ouverture est prélevé après la borne à ±marge : au-delà du plafond, la sortie paie 2 × marge − frais, plus 2 × marge pile. |
@@ -85,3 +87,5 @@ La capacité vaut zéro tant que le total des parts junior est sous le plancher.
 
 - Dépôt opportuniste entre l'échéance et le règlement (lot B3, Lancelot) : il faut choisir entre une liste des échéances ouvertes (bornée) et une durée minimale de détention des LPs (OD-21).
 - Robot unique, expiration des flux de l'oracle, sécurité du front : hors contrat, plans dans le dossier d'audit.
+- Confiance dans l'admin au-delà du code : les réglages (taux, spread, routes de paiement, règles de négociation pour les nouvelles couvertures) s'appliquent sans délai. Une route de paiement malveillante (faux routeur) pourrait prendre jusqu'au maximum signé d'une PME qui paie son fournisseur. Multisig au mainnet (B10) ; un délai sur les routes reste possible.
+- Couvertures de plus de ~180 jours au mainnet : la durée de conservation est bornée par le maximum du réseau, les entrées sont alors archivées avant l'échéance et restaurées automatiquement au règlement (frais de restauration pour le robot). Borner la durée maximale du pilote en dessous.

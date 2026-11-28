@@ -184,6 +184,8 @@ pub(crate) fn accept_admin(env: &Env) {
     let s = env.storage().instance();
     s.set(&DataKey::Admin, &new_admin);
     s.remove(&AdminKey::PendingAdmin);
+    // une mise à jour annoncée par l'ancien admin ne passe pas au nouveau : il doit l'annoncer lui-même (délai neuf)
+    s.remove(&AdminKey::PendingUpgrade);
     AdminTransferred { previous, new_admin }.publish(env);
 }
 

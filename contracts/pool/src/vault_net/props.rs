@@ -485,12 +485,6 @@ impl Net {
                     self.open[i].stuck = true;
                     log += &format!(" | settle #{} bloqué 103 (toléré)", o.id);
                 }
-                // Fixing en moyenne (Instaward) : deux échéances à moins de 30 min avec des cours tirés au
-                // hasard très éloignés donnent une fenêtre incohérente, refusée par la borne de 2 % (voulu).
-                Err(312) => {
-                    self.open[i].stuck = true;
-                    log += &format!(" | settle #{} sans fixing 312, fenêtre incohérente (toléré)", o.id);
-                }
                 Err(c) => {
                     return Err(format!(
                         "S1 settle #{} refusé ({c}) : marge {}, cours {} / bloqué {}, T={} R={}",
