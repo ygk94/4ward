@@ -62,7 +62,7 @@ Le front n'a ni bouton de crash, ni comparaison côte à côte : ces plans passe
 
 Une fois pour toutes :
 
-0. **Mode démo** : `set_time_factor --factor 25920` (fx-admin), déjà fait sur le déploiement actuel. Ouvrir la couverture sur **90 days** (`--duration_secs 7776000`) : échéance réelle 5 min.
+0. **Mode démo** : `set_time_factor --factor 25920` (fx-admin), déjà fait sur le déploiement actuel. Règles de négociation posées par `setup-testnet.sh` avec `market_hours:false` (sinon devis et ouverture refusés le week-end, #315) ; sur un pool mis à jour à la main, rappeler `set_trading_rules` après la mise à jour. Ouvrir la couverture sur **90 days** (`--duration_secs 7776000`) : échéance réelle 5 min.
 1. Mock déjà à jour (fonction `price` + historique) : **NE PAS redéployer**, ni relancer `setup-testnet.sh` (nouveaux IDs, `.env.testnet` et `front/.env.local` réécrits, couvertures perdues).
 2. Pool financé (`deposit_lp`), Lucía avec assez d'USDC (prix figé + dépôt), fournisseur avec la trustline MXN. Le fournisseur a déjà des MXN (tests) : filmer la **variation** de son solde (+1 000 000 MXN), pas le solde absolu ; ne pas mettre en avant le prix de part LP.
 3. Couvertures seed échues : lancer `./scripts/keeper.sh --once` pour les solder (sinon le keeper les règle une par une avant celle de la démo).

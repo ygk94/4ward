@@ -742,6 +742,8 @@ mod pricing_tests {
     /// cours lu changeait avec l'heure de l'appel (moyenne partielle, puis cours unique, puis cours suivant).
     #[test]
     fn pricing_fixing_not_read_after_the_read_limit() {
+        // sous la profondeur d'historique la plus courte mesurée sur Reflector testnet (~12 h), fenêtre de 25 min comprise
+        assert!(pricing::FIXING_READ_LIMIT_SECS + 1_500 <= 12 * 3_600 + 1_800);
         let (env, pool, oracle) = setup_mock_oracle();
         let maturity = T0 + 3_600;
         mock_price_at(&env, &oracle, maturity, MXN_SPOT);
@@ -2897,6 +2899,55 @@ mod audit_fixes {
         env.ledger().set_timestamp(m2 + crate::pricing::TWAP_PUBLICATION_DELAY_SECS);
         let read2 = || env.as_contract(&pool, || crate::pricing::read_fixing(&env, &Symbol::new(&env, "MXN"), m2));
         assert_eq!(read2(), crate::pricing::FixingRead::Found(SPOT_0));
+    }
+
+    /// Version démo : la détention minimale se compte en durée annoncée (× time_factor), sinon 1 h réelle dépasserait
+    /// l'échéance réelle de 5 min et la clôture anticipée serait impossible en démo.
+    #[test]
+    #[cfg(feature = "demo")]
+    fn demo_min_hold_scales_with_time_factor() {
+        let s = setup();
+        fund_pool(&s);
+        strict(&s);
+        s.pool.set_time_factor(&25_920);
+        let id = open_days(&s, 90);
+        assert_eq!(s.pool.try_close_early(&id), Err(Ok(contract_err(HedgeError::HoldTooShort as u32))));
+        advance(&s, 1); // 1 s réelle = 7,2 h annoncées
+        set_spot(&s, SPOT_0);
+        s.pool.close_early(&id);
+    }
+
+    /// Les taux figés à l'ouverture sont effacés à la clôture, quelle que soit la sortie.
+    #[test]
+    fn open_rates_cleared_on_every_close() {
+        let s = setup();
+        let a = open_funded(&s, Side::BuyCurrency);
+        let b = open_funded(&s, Side::BuyCurrency);
+        let rates = |id| s.env.as_contract(&s.pool.address, || crate::pricing::open_rates(&s.env, id));
+        assert!(rates(a).is_some() && rates(b).is_some());
+        advance(&s, 10);
+        set_spot(&s, SPOT_0);
+        s.pool.close_early(&a);
+        assert_eq!(rates(a), None);
+        at_maturity(&s, SPOT_0);
+        s.pool.settle(&b);
+        assert_eq!(rates(b), None);
+    }
+
+    /// Routeur qui annonce un coût nul : refus 217, rien ne bouge.
+    #[test]
+    fn settle_and_pay_refuses_a_zero_quote() {
+        let s = setup();
+        let id = open_funded(&s, Side::BuyCurrency);
+        let (mxn_token, router) = payment_route(&s);
+        mock_soroswap::MockRouterClient::new(&s.env, &router).set_price(&0);
+        at_maturity(&s, SWAP_PRICE);
+        assert_eq!(
+            s.pool.try_settle_and_pay(&id, &SWAP_COST, &pay_deadline(&s)),
+            Err(Ok(contract_err(HedgeError::SwapTooExpensive as u32)))
+        );
+        assert_eq!(mxn_token.balance(&s.supplier), 0);
+        assert!(!s.pool.get_hedge(&id).unwrap().settled);
     }
 
     // -- TM-18 : réglages du déploiement --

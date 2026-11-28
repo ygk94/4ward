@@ -142,6 +142,13 @@ else
   say "Version de production : pas de mode démo, échéances réelles"
 fi
 
+say "Règles de négociation : celles par défaut, sauf les heures de marché (mock-oracle aux prix posés à la main)"
+# Par défaut, devis, ouverture et clôture anticipée sont refusés du vendredi 21 h au dimanche 22 h UTC (315) :
+# Reflector republie la clôture du vendredi. Le mock-oracle de la démo n'a pas ce problème, on coupe la règle.
+stellar contract invoke --id $POOL --source-account $ADMIN --network $NET --quiet -- \
+  set_trading_rules --rules '{"min_duration_secs":86400,"min_hold_secs":3600,"market_hours":false,"no_close_before_maturity_secs":1800}' >/dev/null
+echo "   durée min 1 jour, détention min 1 h, pas de clôture anticipée dans les 30 dernières min, heures de marché coupées"
+
 say "PME de la démo dans la liste blanche du pilote (active par défaut : sinon open_hedge refuse en 211)"
 stellar contract invoke --id $POOL --source-account $ADMIN --network $NET --quiet -- \
   set_allowed --role Sme --who $USER --allowed true >/dev/null
