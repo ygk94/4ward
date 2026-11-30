@@ -144,6 +144,8 @@ pub struct OpenRates {
     pub opened_at: u64,
     /// Détention minimale en vigueur à l'ouverture : un changement de règle ensuite ne touche pas cette couverture.
     pub min_hold_secs: u64,
+    /// Délai sans `close_early` avant l'échéance (224) en vigueur à l'ouverture, figé de la même façon.
+    pub no_close_before_maturity_secs: u64,
 }
 
 /// Année de 365 jours (convention ACT/365 simplifiée) : t = durée / SECS_PER_YEAR.
@@ -334,7 +336,7 @@ pub(crate) enum FixingRead {
     Found(i128),
     /// Aucun cours utilisable pour l'instant, mais la fenêtre `FIXING_GRACE_SECS` n'est pas écoulée.
     Pending,
-    /// Aucun cours utilisable et la fenêtre est écoulée : constat d'absence (futur `settle_fallback`).
+    /// Aucun cours utilisable et la fenêtre est écoulée : constat d'absence (`settle_fallback`).
     Missing,
 }
 
@@ -520,7 +522,7 @@ pub(crate) fn settlement_fixing(env: &Env, hedge_id: u64, currency: &Symbol, mat
     }
 }
 
-/// Constat d'absence pour le futur `settle_fallback` : aucun cours figé et lecture `Missing`.
+/// Constat d'absence pour `settle_fallback` : aucun cours figé et lecture `Missing`.
 pub(crate) fn fixing_missing(env: &Env, hedge_id: u64, currency: &Symbol, maturity: u64) -> bool {
     locked_fixing(env, hedge_id).is_none() && read_fixing(env, currency, maturity) == FixingRead::Missing
 }
@@ -548,12 +550,14 @@ pub(crate) fn forward_rate(env: &Env, currency: &Symbol, side: Side, duration_se
 
 /// Taux et spread en vigueur maintenant.
 fn current_rates(env: &Env, currency: &Symbol) -> OpenRates {
+    let rules = crate::hedge::trading_rules(env);
     OpenRates {
         r_usd: rate(env, &Symbol::new(env, "USD")) as u32,
         r_dev: rate(env, currency) as u32,
         spread: env.storage().instance().get(&DataKey::SpreadBps).unwrap(),
         opened_at: env.ledger().timestamp(),
-        min_hold_secs: crate::hedge::trading_rules(env).min_hold_secs,
+        min_hold_secs: rules.min_hold_secs,
+        no_close_before_maturity_secs: rules.no_close_before_maturity_secs,
     }
 }
 

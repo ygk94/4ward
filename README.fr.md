@@ -254,7 +254,7 @@ Le MVP montre le filet (plafond + règle de capacité brute, plus prudente) ; ne
 
 **Intégration Reflector.** Le contrat ne parle à l'oracle que par l'interface SEP-40 (`lastprice`, `price(asset, timestamp)`, `decimals`) et a été vérifié contre Reflector FX testnet (`CCSSOHTBL3LEWUCBBEB5NJFC2OKFRC74OWEIJIZLRJBGAAU4VMU5NV4W` : 14 décimales, base USD, historique et arrondi à la période de 300 s). Le pool de démo est construit avec un mock-oracle de même interface, piloté par l'admin, pour provoquer le crash du peso pendant la vidéo ; en production, on passe l'adresse de Reflector au constructeur, sans changer de code.
 
-Erreurs : Vault 100-120, Paiement 200-223, Pricing 300-315, Admin 400-410, token USDC #10 (solde insuffisant) ; table complète : `docs/payment-cli.md` (§ Erreurs à traduire).
+Erreurs : Vault 100-120, Paiement 200-224, Pricing 300-315, Admin 400-410, token USDC #10 (solde insuffisant) ; table complète : `docs/payment-cli.md` (§ Erreurs à traduire).
 
 Une transaction Soroban ne peut pas contenir d'opération classique : le front enchaîne `settle()` puis le path payment, en deux transactions.
 

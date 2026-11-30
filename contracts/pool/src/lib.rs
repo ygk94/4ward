@@ -491,8 +491,8 @@ impl Pool {
         admin::guardian(&env)
     }
 
-    /// Garde ou admin (signature de `caller`) : bloque dépôts et ouvertures de couverture.
-    /// Retraits, règlement, clôture anticipée et lectures restent possibles.
+    /// Garde ou admin (signature de `caller`) : bloque dépôts, ouvertures de couverture, `close_early` et
+    /// `settle_and_pay`. Retraits, fixing, règlement, `claim` et lectures restent possibles.
     pub fn pause(env: Env, caller: Address) {
         admin::pause(&env, &caller)
     }

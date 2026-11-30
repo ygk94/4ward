@@ -3034,6 +3034,26 @@ mod audit_fixes {
         s.pool.close_early(&id);
     }
 
+    /// Le délai sans sortie avant l'échéance est figé à l'ouverture, comme la détention minimale : l'admin ne
+    /// peut ni bloquer après coup la sortie des couvertures ouvertes, ni lever la protection du fixing.
+    #[test]
+    fn close_cutoff_is_frozen_at_open() {
+        let s = setup();
+        fund_pool(&s);
+        strict(&s);
+        let id = open_days(&s, 30);
+        let tight = open_days(&s, 1);
+        s.pool.set_trading_rules(&TradingRules { no_close_before_maturity_secs: crate::pricing::SECS_PER_YEAR, ..TradingRules::DEFAULT });
+        advance(&s, 3_600);
+        set_spot(&s, SPOT_0);
+        s.pool.close_early(&id);
+        s.pool.set_trading_rules(&TradingRules { no_close_before_maturity_secs: 0, ..TradingRules::DEFAULT });
+        let maturity = s.pool.get_hedge(&tight).unwrap().maturity;
+        s.env.ledger().set_timestamp(maturity - 60);
+        set_spot(&s, SPOT_0);
+        assert_eq!(s.pool.try_close_early(&tight), Err(Ok(contract_err(HedgeError::TooCloseToMaturity as u32))));
+    }
+
     #[test]
     fn trading_rules_bounds_and_admin_only() {
         let s = setup();

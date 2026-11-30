@@ -3,8 +3,8 @@
 //!
 //! Compta : `TotalDeposits` = capital du pool (bouge avec le P&L des couvertures).
 //! `Reserved` = Σ des marges des couvertures ouvertes. Capacité = TotalDeposits - Reserved.
-//! Invariant : solde USDC du contrat = TotalDeposits + Σ marges des couvertures ouvertes
-//! (les marges appartiennent aux PME, pas aux LPs).
+//! Invariant : solde USDC du contrat = TotalDeposits + Σ marges des couvertures ouvertes + soldes réclamables
+//! (`total_claimable`) ; les marges et les soldes réclamables appartiennent aux PME, pas aux LPs.
 //!
 //! Parts LP (modèle de fonds, type ERC-4626), 7 décimales comme l'USDC :
 //! - dépôt au prix plein `TotalDeposits / TotalShares` (1:1 au premier dépôt) ;
@@ -94,7 +94,7 @@ pub enum VaultError {
     InsufficientShares = 106,
     /// Retrait qui verserait 0 USDC (capital entièrement réservé ou trop peu de parts).
     WithdrawTooSmall = 107,
-    /// Ouverture refusée : la limite de la devise (Σ marges ≤ x % du capital) serait dépassée.
+    /// Ouverture refusée : la limite de la devise (Σ marges ≤ limite en bps de la valeur junior) serait dépassée.
     CurrencyLimitExceeded = 108,
     /// `close_position` d'une couverture qui n'a pas été ouverte par `open_position`.
     UnknownPosition = 109,

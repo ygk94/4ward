@@ -88,7 +88,7 @@ Une simulation qui échoue renvoie un texte qui contient `Error(Contract, #302)`
 | 111 | Vault (tranches) : dépôt senior / retrait junior qui ferait passer le junior sous son minimum | Dépôt impossible pour l'instant : la part junior du pool est trop faible |
 | 112 | Vault (tranches) : retrait de plus de parts senior que détenues | Vous n'avez pas assez de parts senior |
 
-Codes 100-112 (Vault), 200-206 (Paiement ; 205 = `set_time_factor` à 0, admin ; 206 = `close_early` après l’échéance) et #10 (token USDC : solde insuffisant) : table complète dans `docs/payment-cli.md` § « Erreurs à traduire » ; les ajouter au même `ERROR_MESSAGES`.
+Codes 100-120 (Vault), 200-224 (Paiement ; 205 = `set_time_factor` à 0, admin ; 206 = `close_early` après l’échéance), 300-315 (Pricing), 400-410 (Admin) et #10 (token USDC : solde insuffisant) : table complète dans `docs/payment-cli.md` § « Erreurs à traduire » ; les ajouter au même `ERROR_MESSAGES`.
 Contrôle de l'ordre : `quote` vérifie montant et plafond **avant** de lire l'oracle, donc 305 / 306 / 307 / 308 sortent même si le cours est périmé (vérifié en § 8).
 
 ## 5. `CrashButton`

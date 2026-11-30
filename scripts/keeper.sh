@@ -69,7 +69,8 @@ reason() {
   esac
 }
 
-# Une heure après l'échéance sans cours, le contrat peut constater l'absence de cours (voie de secours).
+# Une heure après l'échéance sans cours, le robot signale la voie de secours (`settle_fallback`, admin seul) ; le contrat
+# ne lit plus l'oracle 12 h après l'échéance.
 FIXING_GRACE_SECS=3600
 
 invoke() {

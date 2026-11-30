@@ -109,7 +109,7 @@ pub const MIN_DURATION_FLOOR_SECS: u64 = 3_600;
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TradingRules {
-    /// Durée minimale d'une couverture (durée annoncée), en secondes. 0 = sans minimum. Défaut : 1 jour.
+    /// Durée minimale d'une couverture (durée annoncée), en secondes. Au moins 1 h (`MIN_DURATION_FLOOR_SECS`). Défaut : 1 jour.
     pub min_duration_secs: u64,
     /// Détention minimale avant `close_early` (en durée annoncée : × `time_factor` en démo). 0 = sans minimum.
     /// Défaut : 1 h.
@@ -118,6 +118,7 @@ pub struct TradingRules {
     pub market_hours: bool,
     /// Pas de `close_early` dans ce délai avant l'échéance (224) : la plupart des relevés du fixing moyenné y sont
     /// déjà connus. 0 = sans limite. Défaut : 30 min (fenêtre du fixing + 5 min). Sans effet en démo (pas de moyenne).
+    /// Figé à l'ouverture de chaque couverture, comme `min_hold_secs`.
     pub no_close_before_maturity_secs: u64,
 }
 
@@ -496,13 +497,19 @@ pub(crate) fn close_early(env: &Env, hedge_id: u64) -> i128 {
         panic_with_error!(env, HedgeError::AlreadyMatured);
     }
     let factor = time_factor(env) as u64;
+    let open = pricing::open_rates(env, hedge_id);
+    // règles figées à l'ouverture : l'admin ne peut pas bloquer après coup la sortie des couvertures ouvertes
+    // (couverture ouverte avant ce contrôle : règle en vigueur, pas d'heure d'ouverture connue)
+    let cutoff = match &open {
+        Some(o) => o.no_close_before_maturity_secs,
+        None => trading_rules(env).no_close_before_maturity_secs,
+    };
     // version démo (échéances accélérées) : pas de fixing moyenné, donc pas de fenêtre à protéger
-    if factor == 1 && hedge.maturity - now < trading_rules(env).no_close_before_maturity_secs {
+    if factor == 1 && hedge.maturity - now < cutoff {
         panic_with_error!(env, HedgeError::TooCloseToMaturity);
     }
-    // détention minimale, en durée annoncée (couverture ouverte avant ce contrôle : pas d'heure d'ouverture connue)
-    if let Some(open) = pricing::open_rates(env, hedge_id) {
-        // règle figée à l'ouverture : l'admin ne peut pas bloquer après coup la sortie des couvertures ouvertes
+    // détention minimale, en durée annoncée
+    if let Some(open) = open {
         if now.saturating_sub(open.opened_at).saturating_mul(factor) < open.min_hold_secs {
             panic_with_error!(env, HedgeError::HoldTooShort);
         }

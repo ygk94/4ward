@@ -256,7 +256,7 @@ The MVP shows the safety net (cap + gross capacity rule, more conservative); net
 
 **Reflector integration.** The contract only talks to the oracle through the SEP-40 interface (`lastprice`, `price(asset, timestamp)`, `decimals`) and has been verified against Reflector FX testnet (`CCSSOHTBL3LEWUCBBEB5NJFC2OKFRC74OWEIJIZLRJBGAAU4VMU5NV4W`: 14 decimals, USD base, history and rounding to the 300 s period). The demo pool is built with a mock-oracle with the same interface, controlled by the admin, to trigger the peso crash during the video; in production, Reflector's address is passed to the constructor, with no code change.
 
-Errors: Vault 100-120, Payment 200-223, Pricing 300-315, Admin 400-410, USDC token #10 (insufficient balance); full table: `docs/payment-cli.md` (§ Erreurs à traduire).
+Errors: Vault 100-120, Payment 200-224, Pricing 300-315, Admin 400-410, USDC token #10 (insufficient balance); full table: `docs/payment-cli.md` (§ Erreurs à traduire).
 
 A Soroban transaction cannot contain a classic operation: the front chains `settle()` then the path payment, in two transactions.
 

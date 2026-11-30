@@ -10,13 +10,13 @@
 #                                        reposer le même prix, puis réaligne l'offre DEX MXN (dex-align.sh). Site public
 #                                        au cours du jour ; un crash ne dure que jusqu'au passage suivant. PAS pendant la
 #                                        vidéo (chiffres à 0,055). Combinable : --live --keeper
-#   INTERVAL=300 ./scripts/keepalive.sh  période en secondes (défaut 600, doit rester sous 900)
+#   INTERVAL=300 ./scripts/keepalive.sh  période en secondes (défaut 300, sous la limite de fraîcheur de 600 s du contrat)
 # Lancement en arrière-plan qui survit au terminal : nohup caffeinate -i ./scripts/keepalive.sh >> keepalive.log 2>&1 &
 # Arrêt : pkill -f scripts/keepalive.sh
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-INTERVAL=${INTERVAL:-600}
+INTERVAL=${INTERVAL:-300}
 KEEPER=0
 LIVE=0
 for arg in "$@"; do

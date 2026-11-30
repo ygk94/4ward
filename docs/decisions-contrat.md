@@ -52,7 +52,7 @@ B6 interdit qu'un retrait laisse moins de 1 USDC de parts junior (le plancher) t
 
 ### Décision
 
-La capacité vaut zéro tant que le total des parts junior est sous le plancher. Aucune couverture ne s'ouvre sur un pool réduit à presque rien.
+Tant que le total des parts junior est sous le plancher, `reserve()` refuse toute couverture (101). La lecture `capacity()` reste la valeur brute, pour que la poussière d'un pool sans couverture puisse toujours sortir : elle peut donc afficher de la capacité alors qu'une ouverture échoue. Aucune couverture ne s'ouvre sur un pool réduit à presque rien.
 
 ### Ce que ça implique
 
@@ -72,7 +72,7 @@ La capacité vaut zéro tant que le total des parts junior est sous le plancher.
 |---|---|
 | Mise à jour du code | En deux temps : annonce, puis application après 48 h (5 min dans la version démo). L'admin ou la garde peut annuler. Multisig au mainnet en plus (lot B10). |
 | Pause | Bloque aussi `close_early` et `settle_and_pay`. `settle`, `claim` et les retraits restent ouverts : l'argent revient toujours par le règlement à l'échéance. |
-| Couvertures très courtes | Durée minimale 1 jour (plancher réglable : 1 h, au-delà de la fenêtre du fixing), détention minimale 1 h avant `close_early`, pas de `close_early` dans les 30 dernières minutes (les relevés du fixing y sont déjà connus). Réglables par l'admin (`set_trading_rules`), prudentes par défaut. La détention minimale est figée à l'ouverture de chaque couverture : l'admin ne peut pas bloquer après coup la sortie des couvertures ouvertes. |
+| Couvertures très courtes | Durée minimale 1 jour (plancher réglable : 1 h, au-delà de la fenêtre du fixing), détention minimale 1 h avant `close_early`, pas de `close_early` dans les 30 dernières minutes (les relevés du fixing y sont déjà connus). Réglables par l'admin (`set_trading_rules`), prudentes par défaut. La détention minimale et le délai des 30 dernières minutes sont figés à l'ouverture de chaque couverture : l'admin ne peut pas bloquer après coup la sortie des couvertures ouvertes. |
 | Fixing moyenné (branche de Lancelot) | Si un saut de plus de 2 % laisse moins de 4 relevés dans la borne, le fixing est la vraie médiane des relevés (moyenne des deux centraux), plus « pas de fixing » : sinon la couverture finissait à P&L nul précisément pendant un mouvement fort. Médiane symétrique : un saut à la hausse et un saut à la baisse pèsent pareil (la médiane basse ignorait une hausse et appliquait une baisse). Juste après l'échéance, on attend le relevé de l'échéance (10 min au plus) avant de calculer sans lui. |
 | Version démo | Échéances accélérées (`time_factor` > 1) : ni moyenne ni garde contre un cours aberrant, pour que le crash de la démonstration (saut voulu sur le mock-oracle) se règle au cours unique. Sans effet en production (`time_factor` vaut toujours 1). |
 | Cours aberrant | Devis, ouverture et `close_early` refusés (314) si le dernier cours s'écarte de plus de 2 % de la médiane des 30 dernières minutes. Même borne que le fixing moyenné. Un vrai saut est accepté après ~15 min. |
