@@ -633,9 +633,8 @@ fn r_last_lp_with_hedge_without_fixing() {
 // existe. Noms de fonctions et codes : ceux des plans, à confirmer à l'écriture du lot.
 // =====================================================================================
 
-/// FUTUR B3 : dépôts refusés tant qu'une couverture échue n'est pas réglée ; retraits ouverts ;
-/// acceptés dès le règlement. Code 113 (plan-vault ; plan-suite disait 114, pris par B9).
-#[cfg(any())]
+/// B3 : dépôts refusés tant qu'une couverture échue n'est pas réglée ; retraits ouverts ;
+/// acceptés dès le règlement (113).
 #[test]
 fn f_b3_deposit_refused_while_matured_hedge_pending() {
     let w = world_mxn();
@@ -660,8 +659,8 @@ fn f_b3_deposit_refused_while_matured_hedge_pending() {
     w.assert_state();
 }
 
-/// FUTUR B3 × B1 : une couverture sans cours ne bloque les dépôts que pendant l'heure de grâce.
-#[cfg(any())]
+/// B3 × B1 : une couverture sans cours ne bloque les dépôts que pendant l'heure de grâce ; passé
+/// ce délai, le cours est constaté absent et le dépôt passe, sans attendre `settle_fallback`.
 #[test]
 fn f_b3_hedge_without_fixing_blocks_deposits_only_during_grace() {
     let w = world_mxn();
@@ -674,9 +673,17 @@ fn f_b3_hedge_without_fixing_blocks_deposits_only_during_grace() {
     let m = w.pool.get_hedge(&id).unwrap().maturity;
     w.warp(m + 10);
     assert_err(w.pool.try_deposit_lp(&lp, &(1_000 * USDC)), 113);
+    w.warp(m + 3_600); // dernière seconde de la grâce : un cours peut encore arriver
+    assert_err(w.pool.try_deposit_lp(&lp, &(1_000 * USDC)), 113);
     w.warp(m + 3_600 + 1);
     assert_err(w.pool.try_settle(&id), E_NO_FIXING);
-    w.pool.deposit_lp(&lp, &(1_000 * USDC)); // fenêtre écoulée : accepté
+    w.pool.deposit_lp(&lp, &(1_000 * USDC)); // cours constaté absent : accepté
+    // toujours en attente de `settle_fallback`, mais ne bloque plus, ni après la limite de lecture
+    assert_eq!(w.pool.pending_settlements(), soroban_sdk::vec![&w.env, id]);
+    w.warp(m + 12 * 3_600 + 1);
+    w.pool.deposit_lp(&lp, &(1_000 * USDC));
+    w.pool.settle_fallback(&id);
+    assert!(w.pool.pending_settlements().is_empty());
     w.assert_state();
 }
 

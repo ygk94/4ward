@@ -19,9 +19,10 @@
 
 État au 25/11/2026, après B5, B6, le plafond par propriétaire (120) et la fusion avec le paiement (B4, B1, B7, B9 côté PME) : `cargo test -p pool` donne 326 réussis, 3 ignorés. Les constats de B5 et B6 ont été supprimés et leurs tests rouges réactivés ; `world::f_b1_settle_fallback_releases_reserve` et `world::f_b4_claimable_balance_and_claim_for` sont actifs. Depuis B4, les invariants de solde comptent les soldes réclamables (solde USDC = T + marges ouvertes + `total_claimable`), et chaque aide qui ouvre une couverture inscrit sa PME dans la liste blanche (active par défaut, sinon 211).
 
+B3 (30/11) : liste bornée des échéances ouvertes, dépôts refusés (113) tant qu'une couverture échue n'est pas réglée. Le constat `attack::constat_deposit_between_maturity_and_settle_captures_half_the_gain` est supprimé, `attack::deposit_refused_between_maturity_and_settle` et les deux `world::f_b3_*` sont actifs ; tests de la liste dans `platform.rs` (section 8). Les suites aléatoires tolèrent 113 sur les dépôts (couverture échue bloquée en 103) et 121 à l'ouverture.
+
 | Test encore ignoré | Pourquoi |
 |---|---|
-| `attack::deposit_refused_between_maturity_and_settle` | FUTUR, lot B3 (Lancelot). Son constat `constat_deposit_between_maturity_and_settle_captures_half_the_gain` est à supprimer en même temps |
 | `mutants::senior_served_in_full_after_120_days_saturated` | Décision D1 (`docs/decisions-contrat.md`) : pas de provision d'intérêts dans la capacité pour l'instant |
 
 Depuis les correctifs d'audit (28/11), `platform::ttl_120_day_hedge_entries_live_until_settlement_deadline` est actif (durée de conservation alignée sur l'échéance), les aides de test posent des règles de négociation assouplies (`hedge::relax_rules_for_tests` : sans durée minimale, sans détention minimale, sans heures de marché) et les valeurs par défaut sont testées dans `test::audit_fixes`.
@@ -30,7 +31,7 @@ Constat encore actif, à supprimer avec son lot : `platform::events_senior_inter
 
 ## Codes d'erreur supposés
 
-`VaultError` : 116 `LastShareLocked` (B6), 117 `SeniorWithdrawBelowReserved` (B5, garde-fou), 118 `SeniorArrears` (B5), 119 `SeniorDepositsClosed` (B5), 120 `OwnerReserveCapExceeded` (plafond par propriétaire). Le 113 reste réservé au refus des dépôts de B3 (commentaire de `VaultError` aligné sur la note de Lancelot). Certains fichiers gardent ces numéros en constantes locales.
+`VaultError` : 113 `MaturedHedgePending` (B3), 116 `LastShareLocked` (B6), 117 `SeniorWithdrawBelowReserved` (B5, garde-fou), 118 `SeniorArrears` (B5), 119 `SeniorDepositsClosed` (B5), 120 `OwnerReserveCapExceeded` (plafond par propriétaire), 121 `OpenHedgesLimit` (B3, 100 couvertures ouvertes au plus). Certains fichiers gardent ces numéros en constantes locales.
 
 ## Rejouer une suite aléatoire
 

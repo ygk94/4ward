@@ -19,7 +19,7 @@ const DAY: u64 = 86_400;
 const LAST_SHARE_LOCKED: u32 = 116;
 /// B5 : dépôt senior pendant que la valeur payable est plafonnée.
 const SENIOR_ARREARS: u32 = 118;
-/// B3 : dépôt refusé tant qu'une couverture échue n'est pas réglée (113 ou 114 selon le plan).
+/// B3 : dépôt refusé tant qu'une couverture échue n'est pas réglée (`VaultError::MaturedHedgePending`).
 const MATURED_HEDGE_PENDING: u32 = 113;
 
 fn code(n: u32) -> soroban_sdk::Error {
@@ -621,27 +621,10 @@ fn matured_winning_hedge() -> (Net, Address, u64) {
     (n, honest, id)
 }
 
-/// CONSTAT (à supprimer avec B3) : l'attaquant voit l'échéance passée et le cours, dépose
-/// 100 000 à 1:1 (le gain n'est pas encore compté), appelle lui-même `settle`, puis retire
-/// tout : il capte la moitié du gain, pris au LP honnête.
+/// VERT (B3) : le dépôt est refusé tant que la couverture échue n'est pas réglée, accepté
+/// juste après ; le LP honnête garde tout le gain. Avant B3, l'attaquant qui déposait, réglait
+/// puis retirait captait la moitié du gain (23 374,9842250 USDC pris au LP honnête).
 #[test]
-fn constat_deposit_between_maturity_and_settle_captures_half_the_gain() {
-    let (n, honest, id) = matured_winning_hedge();
-    let attacker = n.lp();
-    assert_eq!(n.deposit(&attacker, 100_000 * USDC), 100_000 * USDC);
-    n.c().settle(&id);
-    assert_eq!(n.t(), 200_000 * USDC + 46_749_968_451);
-    let attacker_gain = n.exit_junior(&attacker) - 100_000 * USDC;
-    assert_eq!(attacker_gain, 23_374_984_225);
-    // Le LP honnête n'a plus que la moitié du gain de sa propre couverture.
-    assert_eq!(n.c().lp_balance(&honest), 100_000 * USDC + 23_374_984_226);
-    n.check();
-}
-
-/// FUTUR (B3) : le dépôt est refusé tant que la couverture échue n'est pas réglée, accepté
-/// juste après ; le LP honnête garde tout le gain.
-#[test]
-#[ignore = "FUTUR : lot B3 (dépôts refusés tant qu'une couverture échue n'est pas réglée)"]
 fn deposit_refused_between_maturity_and_settle() {
     let (n, honest, id) = matured_winning_hedge();
     let attacker = n.lp();
@@ -653,6 +636,8 @@ fn deposit_refused_between_maturity_and_settle() {
     // Après le règlement, le dépôt passe au nouveau prix et ne capte rien.
     n.c().deposit_lp(&attacker, &(100_000 * USDC));
     assert!(100_000 * USDC - n.exit_junior(&attacker) <= 1);
-    assert_eq!(n.c().lp_balance(&honest), 100_000 * USDC + 46_749_968_451);
+    // Parts de l'attaquant arrondies vers le bas : le stroop d'arrondi reste au LP honnête.
+    let honest_after = n.c().lp_balance(&honest) - (100_000 * USDC + 46_749_968_451);
+    assert!((0..=1).contains(&honest_after), "écart {honest_after}");
     n.check();
 }

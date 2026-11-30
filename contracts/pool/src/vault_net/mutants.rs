@@ -184,10 +184,10 @@ fn closing_last_position_removes_exposure_key() {
     };
     s.mint(&h.owner, h.margin);
     token::Client::new(&s.env, &s.usdc).transfer(&h.owner, &s.pool, &h.margin);
-    s.vault(|env| open_position(env, &h));
+    s.vault(|env| open_position(env, 0, &h));
     let key = VaultKey::Exposure(symbol_short!("MXN"));
     assert!(s.vault(|env| env.storage().persistent().has(&key)));
-    s.vault(|env| close_position(env, &h));
+    s.vault(|env| close_position(env, 0, &h));
     assert!(!s.vault(|env| env.storage().persistent().has(&key)), "clé d'exposition supprimée");
 }
 
@@ -248,9 +248,9 @@ fn close_position_with_unknown_margin_panics() {
     };
     s.mint(&h.owner, h.margin);
     token::Client::new(&s.env, &s.usdc).transfer(&h.owner, &s.pool, &h.margin);
-    s.vault(|env| open_position(env, &h));
+    s.vault(|env| open_position(env, 0, &h));
     h.margin += 1;
-    s.vault(|env| close_position(env, &h));
+    s.vault(|env| close_position(env, 0, &h));
 }
 
 /// Tue M30 (`senior_balance` sur la valeur promise, sans plafond) : junior épuisé + un an,

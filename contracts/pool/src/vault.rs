@@ -69,7 +69,7 @@
 use crate::{DataKey, Hedge, Role, Side, BPS, PRICE_DECIMALS};
 use soroban_sdk::{
     contracterror, contractevent, contracttype, panic_with_error, token, Address, Env, IntoVal, Symbol,
-    TryFromVal, Val,
+    TryFromVal, Val, Vec,
 };
 
 /// Erreurs du vault. Codes 100+ pour ne pas entrer en collision avec Paiement / Pricing.
@@ -104,7 +104,9 @@ pub enum VaultError {
     JuniorRatioTooLow = 111,
     /// Retrait de plus de parts senior que le LP n'en détient.
     InsufficientSeniorShares = 112,
-    // 113 : réservé au refus des dépôts tant qu'une couverture échue n'est pas réglée (B3).
+    /// Dépôt (junior ou senior) refusé : une couverture échue attend son règlement (B3). Sinon le
+    /// déposant entrerait au prix d'avant le P&L déjà connu et en capterait une part.
+    MaturedHedgePending = 113,
     /// Dépôt (junior ou senior) d'un LP absent de la liste blanche, liste active.
     LpNotAllowed = 114,
     /// Ouverture refusée : le notionnel total ouvert dépasserait le plafond de l'admin.
@@ -121,6 +123,9 @@ pub enum VaultError {
     SeniorDepositsClosed = 119,
     /// Ouverture refusée : le capital réservé pour ce propriétaire dépasserait son plafond.
     OwnerReserveCapExceeded = 120,
+    /// Ouverture refusée : `MAX_OPEN_HEDGES` couvertures sont déjà ouvertes (B3, borne le coût
+    /// de lecture de la liste des échéances à chaque dépôt).
+    OpenHedgesLimit = 121,
 }
 
 /// Clés de stockage propres au vault.
@@ -158,6 +163,9 @@ pub enum VaultKey {
     OwnerReserved(Address),
     /// Plafond de `OwnerReserved` par propriétaire (instance) ; absent = sans plafond.
     OwnerReserveCap,
+    /// Couvertures ouvertes, couples (échéance, id) triés par échéance croissante (persistent,
+    /// B3) ; clé supprimée quand la liste est vide. Au plus `MAX_OPEN_HEDGES` éléments.
+    OpenMaturities,
 }
 
 /// Valeur des deux tranches en USDC (7 décimales). senior + junior = TotalDeposits.
@@ -312,6 +320,10 @@ pub(crate) const MIN_JUNIOR_BPS: i128 = 2_000;
 /// Prix senior en 18 décimales : à 7 décimales, l'intérêt de quelques secondes s'arrondirait à 0.
 const SENIOR_PRICE_ONE: i128 = 1_000_000_000_000_000_000;
 const SECS_PER_YEAR: i128 = 31_536_000;
+/// Couvertures ouvertes en même temps, au plus (B3) : chaque dépôt parcourt la liste de leurs
+/// échéances, son coût doit rester borné. Aucune borne existante ne suffit : le plafond par PME
+/// ne limite pas le nombre de PME, et les plafonds de capital pas le nombre de petites couvertures.
+pub(crate) const MAX_OPEN_HEDGES: u32 = 100;
 
 /// `a × b / c` arrondi vers le bas, `Overflow` (110) au lieu d'une panique sans code.
 pub(crate) fn mul_div(env: &Env, a: i128, b: i128, c: i128) -> i128 {
@@ -468,11 +480,13 @@ fn check_junior_ratio(env: &Env, junior: i128, total: i128) {
 /// arrondi vers le bas. Retourne les parts du LP après le dépôt.
 /// Le plancher de parts de `withdraw` (B6) empêche qu'il ne reste du capital réservé sans parts
 /// junior, ou adossé à une poussière de parts.
-/// Erreurs : `LpNotAllowed`, `InvalidAmount`, `PoolDepleted`, `DepositTooSmall`, `Overflow`.
+/// Erreurs : `LpNotAllowed`, `MaturedHedgePending`, `InvalidAmount`, `PoolDepleted`,
+/// `DepositTooSmall`, `Overflow`.
 pub(crate) fn deposit(env: &Env, lp: &Address, amount: i128) -> i128 {
     lp.require_auth();
     bump_instance(env);
     require_lp_allowed(env, lp);
+    require_no_matured_hedge(env);
     if amount <= 0 {
         panic_with_error!(env, VaultError::InvalidAmount);
     }
@@ -605,12 +619,13 @@ pub(crate) fn capacity(env: &Env) -> i128 {
 /// Refusé quand les dépôts senior sont fermés (par défaut) ou quand des intérêts sont en retard
 /// de service : le déposant achèterait au prix couru une part dont la valeur payable est moindre,
 /// au profit des seniors en place.
-/// Erreurs : `LpNotAllowed`, `SeniorDepositsClosed`, `InvalidAmount`, `SeniorArrears`,
-/// `DepositTooSmall`, `JuniorRatioTooLow`, `Overflow`.
+/// Erreurs : `LpNotAllowed`, `MaturedHedgePending`, `SeniorDepositsClosed`, `InvalidAmount`,
+/// `SeniorArrears`, `DepositTooSmall`, `JuniorRatioTooLow`, `Overflow`.
 pub(crate) fn deposit_senior(env: &Env, lp: &Address, amount: i128) -> i128 {
     lp.require_auth();
     bump_instance(env);
     require_lp_allowed(env, lp);
+    require_no_matured_hedge(env);
     if !senior_deposits_open(env) {
         panic_with_error!(env, VaultError::SeniorDepositsClosed);
     }
@@ -783,11 +798,12 @@ pub(crate) fn book_loss(env: &Env, amount: i128) {
     set_total_deposits(env, total - amount);
 }
 
-/// Ouverture d'une couverture : réserve la marge, contrôle la limite de la devise et ajoute
-/// l'exposition. À appeler par hedge::open une fois la `Hedge` construite.
+/// Ouverture d'une couverture : réserve la marge, contrôle la limite de la devise, ajoute
+/// l'exposition et inscrit l'échéance dans la liste des couvertures ouvertes (B3).
+/// À appeler par hedge::open une fois la `Hedge` construite, avec l'id qu'elle recevra.
 /// Erreurs : `InvalidAmount`, `InsufficientCapacity`, `OwnerReserveCapExceeded`, `CurrencyLimitExceeded`,
-/// `NotionalCapExceeded`, `Overflow`.
-pub(crate) fn open_position(env: &Env, hedge: &Hedge) {
+/// `NotionalCapExceeded`, `OpenHedgesLimit`, `Overflow`.
+pub(crate) fn open_position(env: &Env, hedge_id: u64, hedge: &Hedge) {
     if hedge.notional <= 0 {
         panic_with_error!(env, VaultError::InvalidAmount);
     }
@@ -834,18 +850,22 @@ pub(crate) fn open_position(env: &Env, hedge: &Hedge) {
         }
     }
     set_exposure(env, &hedge.currency, e);
+    add_open_maturity(env, hedge_id, hedge.maturity);
     // entrées lues au règlement : en vie jusqu'après la fenêtre de lecture du cours (faille TM-19)
     let ttl = crate::hedge::ttl_until_settled(env, hedge.maturity);
     let p = env.storage().persistent();
     p.extend_ttl(&VaultKey::Exposure(hedge.currency.clone()), ttl, ttl);
     p.extend_ttl(&VaultKey::OwnerReserved(hedge.owner.clone()), ttl, ttl);
+    p.extend_ttl(&VaultKey::OpenMaturities, ttl, ttl);
     PositionReserved { currency: hedge.currency.clone(), side: hedge.side, margin: hedge.margin }.publish(env);
 }
 
-/// Clôture d'une couverture : libère la marge et retire l'exposition ajoutée à l'ouverture.
-/// À appeler par hedge::settle à la place de `release`, avant `book_gain` / `book_loss`.
+/// Clôture d'une couverture : libère la marge, retire l'exposition ajoutée à l'ouverture et
+/// l'échéance de la liste des couvertures ouvertes. Point de passage de toutes les clôtures
+/// (`settle`, `settle_fallback`, `close_early`, `settle_and_pay`, via hedge::close), avant
+/// `book_gain` / `book_loss`.
 /// Erreurs : `UnknownPosition`.
-pub(crate) fn close_position(env: &Env, hedge: &Hedge) {
+pub(crate) fn close_position(env: &Env, hedge_id: u64, hedge: &Hedge) {
     let mut e = exposure(env, &hedge.currency);
     let notional_usd = notional_usdc(env, hedge);
     let (notional, margin) = match hedge.side {
@@ -869,9 +889,87 @@ pub(crate) fn close_position(env: &Env, hedge: &Hedge) {
     // efface une partie de la nouvelle du compteur, qui sous-compte alors (dépassement borné par
     // la marge de l'ancienne). Sans conséquence : le testnet sera redéployé, pas mis à jour.
     set_owner_reserved(env, &hedge.owner, (owner_reserved(env, &hedge.owner) - hedge.margin).max(0));
+    // Absente de la liste (ouverte avant B3) : ignorée pour la même raison, jamais de panique.
+    remove_open_maturity(env, hedge_id);
 
     release(env, hedge.margin);
     PositionReleased { currency: hedge.currency.clone(), side: hedge.side, margin: hedge.margin }.publish(env);
+}
+
+// ---- échéances ouvertes (B3) ----
+
+/// Couples (échéance, id) des couvertures ouvertes, triés par échéance croissante.
+fn open_maturities(env: &Env) -> Vec<(u64, u64)> {
+    read_persistent(env, &VaultKey::OpenMaturities).unwrap_or(Vec::new(env))
+}
+
+fn set_open_maturities(env: &Env, list: &Vec<(u64, u64)>) {
+    if list.is_empty() {
+        env.storage().persistent().remove(&VaultKey::OpenMaturities);
+    } else {
+        write_persistent(env, &VaultKey::OpenMaturities, list);
+    }
+}
+
+/// Inscrit la couverture à sa place (après les échéances égales : ordre d'ouverture).
+/// Erreurs : `OpenHedgesLimit` si `MAX_OPEN_HEDGES` couvertures sont déjà ouvertes.
+fn add_open_maturity(env: &Env, hedge_id: u64, maturity: u64) {
+    let mut list = open_maturities(env);
+    if list.len() >= MAX_OPEN_HEDGES {
+        panic_with_error!(env, VaultError::OpenHedgesLimit);
+    }
+    let at = list.iter().position(|(m, _)| m > maturity).map_or(list.len(), |i| i as u32);
+    list.insert(at, (maturity, hedge_id));
+    set_open_maturities(env, &list);
+}
+
+/// Retire la couverture ; absente (ouverte avant B3), rien à faire.
+fn remove_open_maturity(env: &Env, hedge_id: u64) {
+    let mut list = open_maturities(env);
+    if let Some(i) = list.iter().position(|(_, id)| id == hedge_id) {
+        list.remove(i as u32);
+        set_open_maturities(env, &list);
+    }
+}
+
+/// Ids des couvertures échues (échéance ≤ maintenant) et pas encore réglées, par échéance
+/// croissante. Inclut celles dont le cours est absent, qui attendent `settle_fallback`.
+pub(crate) fn pending_settlements(env: &Env) -> Vec<u64> {
+    bump_instance(env);
+    let now = env.ledger().timestamp();
+    let mut ids = Vec::new(env);
+    for (maturity, id) in open_maturities(env).iter() {
+        if maturity > now {
+            break;
+        }
+        ids.push_back(id);
+    }
+    ids
+}
+
+/// Refuse un dépôt tant qu'une couverture échue n'est pas réglée (B3) : son P&L est connu mais
+/// pas encore dans la valeur du pool, le déposant en capterait une part. Exception : une
+/// couverture dont le cours est définitivement absent (constaté seulement après la grâce) ne
+/// bloque plus, sinon les dépôts attendraient le `settle_fallback` de l'admin. Un cours figé ou
+/// encore lisible bloque jusqu'au règlement, même après la grâce.
+/// Erreurs : `MaturedHedgePending`.
+fn require_no_matured_hedge(env: &Env) {
+    let now = env.ledger().timestamp();
+    for (maturity, id) in open_maturities(env).iter() {
+        // liste triée : tout ce qui suit est encore à venir
+        if maturity > now {
+            break;
+        }
+        if now - maturity <= crate::pricing::FIXING_GRACE_SECS {
+            panic_with_error!(env, VaultError::MaturedHedgePending);
+        }
+        // couverture introuvable (entrée expirée) : plus réglable par personne, elle ne bloque pas
+        if let Some(h) = crate::hedge::get(env, id) {
+            if !crate::pricing::fixing_missing(env, id, &h.currency, maturity) {
+                panic_with_error!(env, VaultError::MaturedHedgePending);
+            }
+        }
+    }
 }
 
 pub(crate) fn exposure(env: &Env, currency: &Symbol) -> Exposure {
@@ -1638,12 +1736,12 @@ mod tests {
     fn open_pos(s: &Setup, h: &Hedge) {
         s.mint(&h.owner, h.margin);
         token::Client::new(&s.env, &s.usdc).transfer(&h.owner, &s.pool, &h.margin);
-        s.vault(|env| open_position(env, h));
+        s.vault(|env| open_position(env, 0, h));
     }
 
     /// Clôture à P&L nul : close_position puis la marge est rendue (ordre de hedge::settle).
     fn close_pos_flat(s: &Setup, h: &Hedge) {
-        s.vault(|env| close_position(env, h));
+        s.vault(|env| close_position(env, 0, h));
         s.pay_sme(&h.owner, h.margin);
     }
 
@@ -1733,7 +1831,7 @@ mod tests {
         let h = make_hedge(&a, symbol_short!("MXN"), Side::BuyCurrency, MXN_1M, RATE_055, 1000);
         open_pos(&a, &h);
         let cap_open_a = a.client().capacity();
-        a.vault(|env| close_position(env, &h));
+        a.vault(|env| close_position(env, 0, &h));
 
         let b = setup();
         b.new_lp(LP_CAPITAL);
@@ -1755,7 +1853,7 @@ mod tests {
         open_pos(&s, &lucia);
         s.assert_invariant(MARGIN);
 
-        s.vault(|env| close_position(env, &lucia));
+        s.vault(|env| close_position(env, 0, &lucia));
         s.vault(|env| book_loss(env, MARGIN));
         s.pay_sme(&lucia.owner, 2 * MARGIN);
         s.assert_invariant(0);
@@ -1771,7 +1869,7 @@ mod tests {
         let h = make_hedge(&s, symbol_short!("MXN"), Side::BuyCurrency, MXN_1M, RATE_055, 1000);
         // Ouverte par l'ancien chemin (reserve seul) : pas d'exposition enregistrée.
         s.vault(|env| reserve(env, h.margin));
-        s.vault(|env| close_position(env, &h));
+        s.vault(|env| close_position(env, 0, &h));
     }
 
     #[test]
@@ -1783,8 +1881,8 @@ mod tests {
         let other = make_hedge(&s, symbol_short!("MXN"), Side::SellCurrency, MXN_1M, RATE_055, 1000);
         open_pos(&s, &h);
         open_pos(&s, &other);
-        s.vault(|env| close_position(env, &h));
-        s.vault(|env| close_position(env, &h));
+        s.vault(|env| close_position(env, 0, &h));
+        s.vault(|env| close_position(env, 0, &h));
     }
 
     #[test]
@@ -2121,7 +2219,7 @@ mod tests {
             [PositionReserved { currency: symbol_short!("MXN"), side: Side::SellCurrency, margin: MARGIN }
                 .to_xdr(&s.env, &s.pool)]
         );
-        s.vault(|env| close_position(env, &h));
+        s.vault(|env| close_position(env, 0, &h));
         assert_eq!(
             s.env.events().all().filter_by_contract(&s.pool),
             [PositionReleased { currency: symbol_short!("MXN"), side: Side::SellCurrency, margin: MARGIN }

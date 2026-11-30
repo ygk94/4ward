@@ -10,7 +10,7 @@
 //! Ce fichier ne contient que les points d'entrée publics et les types partagés.
 //! Les fonctions `pub(crate)` entre modules sont le contrat d'interface entre vous :
 //! ne pas changer leur signature sans prévenir les deux autres.
-use soroban_sdk::{contract, contractimpl, contracttype, Address, BytesN, Env, Symbol};
+use soroban_sdk::{contract, contractimpl, contracttype, Address, BytesN, Env, Symbol, Vec};
 
 mod admin;
 mod hedge;
@@ -299,6 +299,13 @@ impl Pool {
     /// Σ notionnels des couvertures ouvertes, USDC 7 décimales au taux bloqué.
     pub fn total_notional(env: Env) -> i128 {
         vault::total_notional(&env)
+    }
+
+    /// Ids des couvertures échues et pas encore réglées, par échéance croissante (B3). Tant que la
+    /// liste n'est pas vide, les dépôts LP sont refusés (113), sauf pour une couverture sans cours
+    /// constaté absent après l'heure de grâce, qui y reste jusqu'à `settle_fallback`.
+    pub fn pending_settlements(env: Env) -> Vec<u64> {
+        vault::pending_settlements(&env)
     }
 
     /// Admin : limites du pilote par couverture. `max_hedge_notional` en USDC (7 décimales) au taux bloqué,

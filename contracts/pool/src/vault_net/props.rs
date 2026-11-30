@@ -345,7 +345,8 @@ impl Net {
                 }
                 Ok(format!("deposit lp{lp} {amount} → {minted} parts"))
             }
-            Err(e) => allowed(e, &[104, 105], "deposit_lp"),
+            // 113 attendu (B3) : une couverture échue bloquée en 103 reste à régler et bloque les dépôts
+            Err(e) => allowed(e, &[104, 105, 113], "deposit_lp"),
         }
     }
 
@@ -374,7 +375,7 @@ impl Net {
                 Ok(paid) => Ok(format!("round_trip lp{lp} {amount} → {paid}")),
                 Err(e) => allowed(e, &[107, 111, 116], "withdraw (aller-retour)"),
             },
-            Err(e) => allowed(e, &[104, 105], "deposit_lp (aller-retour)"),
+            Err(e) => allowed(e, &[104, 105, 113], "deposit_lp (aller-retour)"),
         }
     }
 
@@ -391,8 +392,8 @@ impl Net {
                 }
                 Ok(format!("deposit_senior lp{lp} {amount}"))
             }
-            // 118 intérêts en retard, 119 dépôts Safe fermés : après B5
-            Err(e) => allowed(e, &[105, 111, 118, 119], "deposit_senior"),
+            // 118 intérêts en retard, 119 dépôts Safe fermés : après B5 ; 113 couverture échue non réglée (B3)
+            Err(e) => allowed(e, &[105, 111, 113, 118, 119], "deposit_senior"),
         }
     }
 
@@ -453,7 +454,8 @@ impl Net {
                 });
                 Ok(format!("open #{id} {side:?} marge {} échéance +{}s issue {outcome}", h.margin, duration))
             }
-            Err(e) => allowed(e, &[101], "open_hedge"),
+            // 121 (B3) : plafond de couvertures ouvertes, atteignable si des couvertures bloquées s'accumulent
+            Err(e) => allowed(e, &[101, 121], "open_hedge"),
         }
     }
 

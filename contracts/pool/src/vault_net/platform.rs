@@ -731,7 +731,8 @@ fn budget_each_operation_under_ceiling() {
         ("deposit_senior", deposit_senior, 700_000),
         ("withdraw", withdraw, 700_000),
         ("withdraw_senior", withdraw_senior, 700_000),
-        ("open_hedge", open, 1_200_000),
+        // 1 300 000 : B3 inscrit l'échéance dans la liste des couvertures ouvertes (~1 230 000 mesuré).
+        ("open_hedge", open, 1_300_000),
         ("settle", settle, 1_200_000),
     ] {
         assert!(cpu <= max_cpu, "{name} : {cpu} instructions > {max_cpu}");
@@ -744,13 +745,15 @@ fn budget_each_operation_under_ceiling() {
 }
 
 /// Coût constant : un dépôt, un retrait et un règlement lisent et écrivent le même nombre
-/// d'entrées avec 1 ou 40 couvertures ouvertes. Échouera si un correctif boucle sur les
-/// couvertures (B3 : borner par le maximum de couvertures ouvertes de B9 et mesurer à ce maximum).
+/// d'entrées avec 1 ou `MAX_OPEN_HEDGES` couvertures ouvertes. Le dépôt parcourt la liste des
+/// échéances de B3 : une seule entrée, bornée par `MAX_OPEN_HEDGES`, d'où la mesure à ce maximum.
 /// Les instructions, elles, montent d'environ 50 % dans le test env (coût hôte du stockage qui
 /// grossit, pas du code du vault) : seule une borne lâche est donc posée dessus. ×2,5 depuis la
 /// fusion avec le paiement (24/11 : 1,64 vault seul ; 1,98 avec les entrées par couverture du
 /// paiement ; 2,26 avec en plus 40 PME en liste blanche, une entrée chacune) : le nombre d'entrées,
-/// lui, reste strictement constant.
+/// lui, reste strictement constant. ×4,5 depuis B3, mesuré à 100 couvertures au lieu de 40 (30/11 :
+/// 3,37 / 3,39 / 4,11 ; à 40 couvertures, 2,01 / 2,02 / 2,31 contre 1,97 / 1,95 / 2,13 avant B3) :
+/// le retrait, qui ne lit pas la liste, monte autant que le dépôt, c'est donc surtout le coût hôte.
 #[test]
 fn budget_constant_in_number_of_open_hedges() {
     fn measure(n: u32) -> [(i64, u32); 3] {
@@ -776,11 +779,11 @@ fn budget_constant_in_number_of_open_hedges() {
         [(d.0, d.2 + d.3), (w.0, w.2 + w.3), (st.0, st.2 + st.3)]
     }
     let one = measure(1);
-    let many = measure(40);
-    std::println!("1 couverture {one:?}\n40 couvertures {many:?}");
+    let many = measure(MAX_OPEN_HEDGES);
+    std::println!("1 couverture {one:?}\n{MAX_OPEN_HEDGES} couvertures {many:?}");
     for (a, b) in one.iter().zip(many.iter()) {
         assert_eq!(a.1, b.1, "nombre d'entrées lues/écrites");
-        assert!(2 * b.0 <= 5 * a.0, "instructions : {} contre {}", a.0, b.0);
+        assert!(2 * b.0 <= 9 * a.0, "instructions : {} contre {}", a.0, b.0);
     }
 }
 
@@ -818,8 +821,8 @@ fn error_codes_unique_and_in_module_ranges() {
             }
         }
     }
-    // 113 reste réservé (voir l'en-tête de VaultError) tant que son lot n'est pas écrit.
-    assert!(!seen.contains_key(&113), "113 attribué : mettre à jour la réservation");
+    // 113 : attribué par B3 au refus des dépôts tant qu'une couverture échue n'est pas réglée.
+    assert_eq!(seen.get(&113).map(|s| s.as_str()), Some("VaultError::MaturedHedgePending"));
 }
 
 // ======================= 7. Bout en bout du défaut 2 (B5) =======================
@@ -850,4 +853,149 @@ fn e2e_defect2_settle_after_full_senior_exit_never_fails() {
     let reserved = s.vault(reserved);
     assert!(s.client().total_assets() >= reserved, "T < R après le retrait senior");
     assert!(s.client().try_settle(&id).is_ok());
+}
+
+// ======================= 8. Échéances ouvertes (B3) =======================
+
+impl Net {
+    fn open_maturities(&self) -> soroban_sdk::Vec<(u64, u64)> {
+        self.vault(open_maturities)
+    }
+    fn deposit_err(&self) -> Option<Result<soroban_sdk::Error, soroban_sdk::InvokeError>> {
+        let lp = self.allowed_lp();
+        self.mint(&lp, 1_000 * USDC);
+        self.client().try_deposit_lp(&lp, &(1_000 * USDC)).err()
+    }
+}
+
+/// Liste triée par échéance, quel que soit l'ordre d'ouverture.
+#[test]
+fn b3_list_sorted_by_maturity() {
+    let s = net();
+    s.new_lp(1_000_000 * USDC);
+    let (a, _) = s.open_hedge(MXN_1M / 10, 300);
+    let (b, _) = s.open_hedge(MXN_1M / 10, 60);
+    let (c, _) = s.open_hedge(MXN_1M / 10, 300);
+    let now = s.env.ledger().timestamp();
+    let expected = soroban_sdk::vec![&s.env, (now + 60, b), (now + 300, a), (now + 300, c)];
+    assert_eq!(s.open_maturities(), expected);
+}
+
+/// `close_early` retire la couverture de la liste ; la clé disparaît avec la dernière.
+#[test]
+fn b3_close_early_removes_from_list() {
+    let s = net();
+    s.new_lp(1_000_000 * USDC);
+    let (id, _) = s.open_hedge(MXN_1M / 10, 86_400);
+    assert_eq!(s.open_maturities().len(), 1);
+    s.advance_secs(3_600);
+    s.set_mxn(MXN_SPOT);
+    s.client().close_early(&id);
+    assert!(s.open_maturities().is_empty());
+    assert!(!s.vault(|env| env.storage().persistent().has(&VaultKey::OpenMaturities)));
+}
+
+/// Plafond : la couverture `MAX_OPEN_HEDGES + 1` est refusée (121), acceptée après un règlement.
+#[test]
+fn b3_open_hedges_limit_then_room_after_settle() {
+    let s = net();
+    s.new_lp(1_000_000 * USDC);
+    let mut first = 0;
+    for i in 0..MAX_OPEN_HEDGES {
+        let (id, _) = s.open_hedge(MXN_1M / 10, 60);
+        if i == 0 {
+            first = id;
+        }
+    }
+    let sme = Address::generate(&s.env);
+    s.client().set_allowed(&Role::Sme, &sme, &true);
+    s.mint(&sme, MXN_1M);
+    let open = || {
+        s.client().try_open_hedge(
+            &sme,
+            &Address::generate(&s.env),
+            &symbol_short!("MXN"),
+            &Side::BuyCurrency,
+            &(MXN_1M / 10),
+            &60,
+            &1000,
+            &None,
+        )
+    };
+    assert_eq!(open().err(), Some(Ok(VaultError::OpenHedgesLimit.into())));
+    s.advance_secs(60);
+    s.set_mxn(MXN_SPOT);
+    s.client().settle(&first);
+    assert!(open().is_ok());
+    assert_eq!(s.open_maturities().len(), MAX_OPEN_HEDGES);
+}
+
+/// Deux couvertures échues, une seule réglée : les dépôts restent refusés jusqu'à la seconde.
+#[test]
+fn b3_two_matured_one_settled_deposits_still_refused() {
+    let s = net();
+    s.new_lp(1_000_000 * USDC);
+    let (a, _) = s.open_hedge(MXN_1M / 10, 60);
+    let (b, _) = s.open_hedge(MXN_1M / 10, 120);
+    s.advance_secs(120);
+    s.set_mxn(MXN_SPOT);
+    assert_eq!(s.client().pending_settlements(), soroban_sdk::vec![&s.env, a, b]);
+    s.client().settle(&a);
+    assert_eq!(s.deposit_err(), Some(Ok(VaultError::MaturedHedgePending.into())));
+    let senior = s.allowed_lp();
+    s.mint(&senior, 1_000 * USDC);
+    assert_eq!(
+        s.client().try_deposit_senior(&senior, &(1_000 * USDC)).err(),
+        Some(Ok(VaultError::MaturedHedgePending.into()))
+    );
+    s.client().settle(&b);
+    assert_eq!(s.deposit_err(), None);
+}
+
+/// Cours figé : la couverture bloque les dépôts jusqu'à son règlement, même après la grâce
+/// (sinon attendre une heure suffirait à rouvrir l'attaque).
+#[test]
+fn b3_frozen_fixing_blocks_after_grace() {
+    let s = net();
+    s.new_lp(1_000_000 * USDC);
+    let (id, _) = s.open_hedge(MXN_1M / 10, 60);
+    s.advance_secs(60);
+    s.set_mxn(MXN_SPOT);
+    s.client().record_fixing(&id);
+    s.advance_secs(crate::pricing::FIXING_GRACE_SECS + 1);
+    assert_eq!(s.deposit_err(), Some(Ok(VaultError::MaturedHedgePending.into())));
+    s.advance_secs(crate::pricing::FIXING_READ_LIMIT_SECS);
+    assert_eq!(s.deposit_err(), Some(Ok(VaultError::MaturedHedgePending.into())));
+    s.client().settle(&id);
+    assert_eq!(s.deposit_err(), None);
+}
+
+/// Couverture absente de la liste (ouverte avant B3, simulé en vidant la clé) : sa clôture ne
+/// panique pas, et elle ne bloque pas les dépôts (limite connue, sans objet après redéploiement).
+#[test]
+fn b3_hedge_absent_from_list_closes_without_panic() {
+    let s = net();
+    s.new_lp(1_000_000 * USDC);
+    let (id, _) = s.open_hedge(MXN_1M / 10, 60);
+    let (other, _) = s.open_hedge(MXN_1M / 10, 600);
+    s.vault(|env| set_open_maturities(env, &soroban_sdk::vec![env, (s.env.ledger().timestamp() + 600, other)]));
+    s.advance_secs(60);
+    s.set_mxn(MXN_SPOT);
+    assert_eq!(s.deposit_err(), None);
+    s.client().settle(&id);
+    assert_eq!(s.open_maturities().len(), 1, "l'autre couverture reste inscrite");
+    s.check_reserved_zero_after(other);
+}
+
+impl Net {
+    /// Règle `id` à son échéance et vérifie que la réserve retombe à 0 et la liste à vide.
+    fn check_reserved_zero_after(&self, id: u64) {
+        let m = self.client().get_hedge(&id).unwrap().maturity;
+        let now = self.env.ledger().timestamp();
+        self.advance_secs(m.saturating_sub(now));
+        self.set_mxn(MXN_SPOT);
+        self.client().settle(&id);
+        assert_eq!(self.vault(reserved), 0);
+        assert!(self.open_maturities().is_empty());
+    }
 }

@@ -256,7 +256,7 @@ The MVP shows the safety net (cap + gross capacity rule, more conservative); net
 
 **Reflector integration.** The contract only talks to the oracle through the SEP-40 interface (`lastprice`, `price(asset, timestamp)`, `decimals`) and has been verified against Reflector FX testnet (`CCSSOHTBL3LEWUCBBEB5NJFC2OKFRC74OWEIJIZLRJBGAAU4VMU5NV4W`: 14 decimals, USD base, history and rounding to the 300 s period). The demo pool is built with a mock-oracle with the same interface, controlled by the admin, to trigger the peso crash during the video; in production, Reflector's address is passed to the constructor, with no code change.
 
-Errors: Vault 100-120, Payment 200-224, Pricing 300-315, Admin 400-410, USDC token #10 (insufficient balance); full table: `docs/payment-cli.md` (§ Erreurs à traduire).
+Errors: Vault 100-121, Payment 200-224, Pricing 300-315, Admin 400-410, USDC token #10 (insufficient balance); full table: `docs/payment-cli.md` (§ Erreurs à traduire).
 
 A Soroban transaction cannot contain a classic operation: the front chains `settle()` then the path payment, in two transactions.
 
@@ -264,7 +264,7 @@ A Soroban transaction cannot contain a classic operation: the front chains `sett
 
 ```rust
 // Vault (amounts and shares in 7 decimals)
-fn deposit_lp(lp: Address, amount: i128) -> i128;        // USDC deposited → LP shares
+fn deposit_lp(lp: Address, amount: i128) -> i128;        // USDC deposited → LP shares (refused, 113, while a matured hedge is unsettled)
 fn withdraw(lp: Address, amount: i128) -> i128;          // shares burned → USDC paid out (exit price)
 fn lp_balance(lp: Address) -> i128;                      // value of shares at exit price
 fn lp_shares(lp: Address) -> i128;
@@ -285,6 +285,7 @@ fn set_currency_limit(currency: Symbol, limit_bps: u32); // admin, bps of junior
 fn owner_reserved(owner: Address) -> i128;               // margins reserved by an owner's open hedges
 fn owner_reserve_cap() -> Option<i128>;
 fn set_owner_reserve_cap(cap: Option<i128>);             // admin, per-owner cap (error 120)
+fn pending_settlements() -> Vec<u64>;                    // matured, unsettled hedge ids (deposits refused meanwhile, 113)
 // Pricing
 fn quote(currency: Symbol, side: Side, notional: i128, duration_secs: u64, cap_bps: u32) -> Quote;
 fn set_rate(currency: Symbol, rate_bps: u32);            // admin

@@ -4,10 +4,10 @@
 //! open : prix bloqué (pricing::forward_rate), refus 210 s'il est moins bon que le taux limite signé (`worst_rate`),
 //!        contrôle du plafond (pricing::check_cap),
 //!        marge = to_usdc(notional, locked_rate) × cap_bps / BPS, transférée owner → contrat,
-//!        vault::open_position(&hedge) (réserve la marge, exposition par devise), stockage (+ extend_ttl), événement.
+//!        vault::open_position(id, &hedge) (réserve la marge, exposition par devise), stockage (+ extend_ttl), événement.
 //! settle : après l'échéance, spot = pricing::settlement_fixing(maturity) (moyenne des ~30 min avant l'échéance, médiane
 //!        si la fenêtre est incohérente, cours unique si elle est trop maigre) ; P&L = pnl(side, notional, locked, spot, marge)
-//!        (écart notional × (spot − locked), signe selon Side, borné à ±marge) ; vault::close_position(&hedge) puis book_gain / book_loss ;
+//!        (écart notional × (spot − locked), signe selon Side, borné à ±marge) ; vault::close_position(id, &hedge) puis book_gain / book_loss ;
 //!        marge ± P&L **crédités** au solde réclamable du propriétaire (rien ne lui est envoyé) ; settled = true ; événement.
 //! claim / claim_for : versent au propriétaire tout son solde réclamable (claim : signé par lui ; claim_for : sans
 //!        signature, pour le robot). Le règlement ne dépend ainsi jamais du compte de la PME : une ligne USDC supprimée
@@ -402,10 +402,10 @@ pub(crate) fn open(
         maturity: env.ledger().timestamp() + (duration_secs / time_factor(env) as u64).max(1),
         settled: false,
     };
-    vault::open_position(env, &hedge);
-
+    // id lu avant open_position : la liste des échéances ouvertes du vault le garde (B3)
     let s = env.storage().instance();
     let id: u64 = s.get(&DataKey::NextId).unwrap();
+    vault::open_position(env, id, &hedge);
     s.set(&DataKey::NextId, &(id + 1));
     let key = DataKey::Hedge(id);
     let ttl = ttl_until_settled(env, hedge.maturity);
@@ -442,7 +442,7 @@ pub(crate) fn settle(env: &Env, hedge_id: u64) -> i128 {
     // cours figé, sinon lu puis figé ; aucun cours encore : 312, la couverture reste ouverte
     let spot = pricing::settlement_fixing(env, hedge_id, &hedge.currency, hedge.maturity);
     let pnl = pnl(env, hedge.side, hedge.notional, hedge.locked_rate, spot, hedge.margin);
-    let payout = close(env, &key, &mut hedge, pnl, Payout::Credit);
+    let payout = close(env, hedge_id, &mut hedge, pnl, Payout::Credit);
     HedgeSettled { hedge_id, owner: hedge.owner, spot, pnl, payout }.publish(env);
     payout
 }
@@ -477,7 +477,7 @@ pub(crate) fn settle_fallback(env: &Env, hedge_id: u64) -> i128 {
         panic_with_error!(env, HedgeError::FixingAvailable);
     }
     // P&L nul : marge rendue telle quelle
-    let payout = close(env, &key, &mut hedge, 0, Payout::Credit);
+    let payout = close(env, hedge_id, &mut hedge, 0, Payout::Credit);
     HedgeFallbackSettled { hedge_id, owner: hedge.owner, payout }.publish(env);
     payout
 }
@@ -524,7 +524,7 @@ pub(crate) fn close_early(env: &Env, hedge_id: u64) -> i128 {
     // frais après la borne ; l'utilisateur ne perd jamais plus que sa marge
     let net = gross.saturating_sub(fee).max(-hedge.margin);
     // signée par le propriétaire : il ne peut bloquer que sa propre transaction, on lui verse directement
-    let payout = close(env, &key, &mut hedge, net, Payout::Transfer);
+    let payout = close(env, hedge_id, &mut hedge, net, Payout::Transfer);
     HedgeClosedEarly { hedge_id, owner: hedge.owner, close_rate, fee, pnl: net, payout }.publish(env);
     payout
 }
@@ -553,9 +553,8 @@ enum Payout {
 /// Ferme la couverture avec le P&L `pnl` de l'utilisateur (déjà borné à ±marge) : libération de la réserve, gain ou
 /// perte du pool, versement de marge + P&L au propriétaire (crédité ou envoyé selon `payout_to`), `settled = true`.
 /// Retourne le versement.
-fn close(env: &Env, key: &DataKey, hedge: &mut Hedge, pnl: i128, payout_to: Payout) -> i128 {
-
-    vault::close_position(env, hedge);
+fn close(env: &Env, hedge_id: u64, hedge: &mut Hedge, pnl: i128, payout_to: Payout) -> i128 {
+    vault::close_position(env, hedge_id, hedge);
     set_open_count(env, &hedge.owner, open_count(env, &hedge.owner).saturating_sub(1));
     if pnl > 0 {
         vault::book_loss(env, pnl);
@@ -573,10 +572,8 @@ fn close(env: &Env, key: &DataKey, hedge: &mut Hedge, pnl: i128, payout_to: Payo
     }
 
     hedge.settled = true;
-    env.storage().persistent().set(key, hedge);
-    if let DataKey::Hedge(id) = key {
-        pricing::clear_open_rates(env, *id);
-    }
+    env.storage().persistent().set(&DataKey::Hedge(hedge_id), hedge);
+    pricing::clear_open_rates(env, hedge_id);
     payout
 }
 
