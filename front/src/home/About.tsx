@@ -1,11 +1,12 @@
 // Copyright (c) 2026 Hugo Thomas, Clément Darmon, Lancelot Watelle. All rights reserved. See LICENSE.
 // [FRONT — Hugo] Page de présentation, à défilement : ce qu'on propose aux PME et aux fournisseurs de liquidité.
 import Lenis from 'lenis'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
 import { fmtUsdc } from '../shared/contract'
 import { BRAND, TRADABLE } from '../shared/config'
 import { usePoolStats } from '../shared/usePool'
 import { openVault } from '../vault/entry'
+import { Layers } from '../visual/Layers'
 import { Shield } from '../visual/Shield'
 
 const CURRENCIES = ['MXN', 'BRL', 'ARS', 'EUR', 'COP', 'CLP', 'PEN', 'PHP', 'INR', 'NGN', 'KES', 'ZAR', 'TRY', 'GBP', 'JPY']
@@ -25,9 +26,11 @@ function useReveal() {
 }
 
 function useSmoothScroll() {
+  const lenisRef = useRef<Lenis | null>(null)
   useEffect(() => {
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
     const lenis = new Lenis({ lerp: 0.09 })
+    lenisRef.current = lenis
     let raf = 0
     const loop = (time: number) => {
       lenis.raf(time)
@@ -37,13 +40,65 @@ function useSmoothScroll() {
     return () => {
       cancelAnimationFrame(raf)
       lenis.destroy()
+      lenisRef.current = null
     }
   }, [])
+  return lenisRef
+}
+
+/** Défile jusqu'à une section (doucement via Lenis si actif, sinon scroll natif). */
+function scrollToId(lenis: RefObject<Lenis | null>, id: string) {
+  const el = document.getElementById(id)
+  if (!el) return
+  if (lenis.current) lenis.current.scrollTo(el, { offset: -80, duration: 1.4 })
+  else el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+type SideProps = {
+  tone: 'sme' | 'lp'
+  icon: ReactNode
+  tag: string
+  title: string
+  pitch: string
+  facts: [string, string][]
+  cta: string
+  onCta: () => void
+  onMore: () => void
+}
+
+/** Une des deux cases du choix : même gabarit des deux côtés, seule la couleur et l'icône changent. */
+function SideCard({ tone, icon, tag, title, pitch, facts, cta, onCta, onMore }: SideProps) {
+  return (
+    <article className={`side-card ${tone} reveal`}>
+      <div className="side-top">
+        {icon}
+        <span className="side-tag">{tag}</span>
+      </div>
+      <h3 className="side-title">{title}</h3>
+      <p className="side-pitch">{pitch}</p>
+      <ul className="side-facts">
+        {facts.map(([k, l]) => (
+          <li key={l}>
+            <b>{k}</b>
+            <span>{l}</span>
+          </li>
+        ))}
+      </ul>
+      <div className="side-actions">
+        <button className="btn btn-primary btn-enter" onClick={onCta}>
+          {cta} <span aria-hidden>→</span>
+        </button>
+        <button className="link side-more" onClick={onMore}>
+          How it works ↓
+        </button>
+      </div>
+    </article>
+  )
 }
 
 export function About() {
   const root = useReveal()
-  useSmoothScroll()
+  const lenis = useSmoothScroll()
   const { stats } = usePoolStats()
 
   return (
@@ -74,8 +129,56 @@ export function About() {
         Tradable today: {TRADABLE.join(', ')} · the others are on the roadmap
       </p>
 
+      {/* 00 — deux portes d'entrée, à poids égal : protéger un paiement ou placer des USDC */}
+      <section className="sides" aria-labelledby="sides-title">
+        <div className="sides-head">
+          <p className="section-num reveal">Two sides, one vault</p>
+          <h2 id="sides-title" className="big reveal">
+            Which side are you on?
+          </h2>
+        </div>
+        <div className="sides-grid">
+          <SideCard
+            tone="sme"
+            icon={<Shield className="shield-xl side-icon reveal" />}
+            tag="For businesses"
+            title="I need protection"
+            pitch="You owe a supplier in a foreign currency. Lock the rate today, pay what was promised on the due date."
+            facts={[
+              ['~0.6%', 'of the invoice, all-in, for 90 days'],
+              ['5–20%', 'protection margin, your choice'],
+              ['0', 'credit line or margin call'],
+            ]}
+            cta="Hedge an invoice"
+            onCta={() => openVault('sme')}
+            onMore={() => scrollToId(lenis, 'for-smes')}
+          />
+          <span className="sides-or" aria-hidden>
+            or
+          </span>
+          <SideCard
+            tone="lp"
+            icon={<Layers className="shield-xl side-icon reveal" />}
+            tag="For investors"
+            title="I want to earn"
+            pitch="Supply USDC to the vault that backs every hedge. Pick the Safe or the Dynamic tranche and collect the fees."
+            facts={[
+              ['0.5%', 'spread on every hedge opened'],
+              ['2', 'tranches: Safe paid first, Dynamic takes the swings'],
+              ['0', 'credit risk: max losses reserved upfront'],
+            ]}
+            cta="Supply USDC"
+            onCta={() => openVault('lp')}
+            onMore={() => scrollToId(lenis, 'for-lps')}
+          />
+        </div>
+        <button className="link sides-skip reveal" onClick={() => scrollToId(lenis, 'problem')}>
+          Just looking? Read both sides ↓
+        </button>
+      </section>
+
       {/* 01 — le problème */}
-      <section className="about-block">
+      <section className="about-block" id="problem">
         <p className="section-num reveal">01 — The problem</p>
         <h2 className="big reveal">
           Between the invoice and the payment, the <span className="accent-pink">rate moves</span>.
@@ -86,7 +189,7 @@ export function About() {
       </section>
 
       {/* 02 — PME */}
-      <section className="about-split">
+      <section className="about-split sme" id="for-smes">
         <div className="split-head">
           <p className="section-num reveal">02 — For SMEs</p>
           <Shield className="shield-xl reveal" />
@@ -116,7 +219,7 @@ export function About() {
       </section>
 
       {/* 03 — LP */}
-      <section className="about-split alt">
+      <section className="about-split alt" id="for-lps">
         <div className="split-head">
           <p className="section-num reveal">03 — For liquidity providers</p>
           <h2 className="big reveal">Be the shield. Keep the fees.</h2>
