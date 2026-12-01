@@ -1707,35 +1707,31 @@ canvas.vault-globe {
 
 /* ---- About : les deux portes d'entrée (entreprise / investisseur) ----
    Même gabarit et même poids au repos ; chaque côté a sa couleur (bleu = protection, violet = rendement)
-   et son icône (bouclier / strates). Au survol, la case s'élargit un peu et l'autre s'efface. */
+   et son icône (cours figé / strates). Cases compactes : au repos l'essentiel et le bouton ; au survol,
+   trois chiffres se déplient et l'autre case s'efface. Sans survol (tactile), les chiffres restent visibles. */
 .sides {
-  padding: clamp(80px, 14vh, 160px) 0;
+  padding: clamp(72px, 12vh, 140px) 0;
   border-bottom: 1px solid var(--line-2);
   display: grid;
-  gap: 40px;
+  gap: 36px;
 }
 .sides-head {
   display: grid;
   gap: 20px;
+  justify-items: center;
+  text-align: center;
+}
+.sides-head .big {
+  max-width: none;
 }
 .sides-grid {
   display: grid;
   grid-template-columns: 1fr auto 1fr;
-  align-items: stretch;
+  align-items: start;
   gap: 18px;
-  transition: grid-template-columns 0.6s cubic-bezier(0.2, 0.7, 0.2, 1);
-}
-@media (hover: hover) and (min-width: 821px) {
-  .sides-grid:has(.side-card.sme:hover) {
-    grid-template-columns: 1.06fr auto 0.94fr;
-  }
-  .sides-grid:has(.side-card.lp:hover) {
-    grid-template-columns: 0.94fr auto 1.06fr;
-  }
-  .sides-grid:has(.side-card:hover) .side-card:not(:hover) {
-    opacity: 0.6;
-    filter: saturate(0.6);
-  }
+  width: 100%;
+  max-width: 1080px;
+  justify-self: center;
 }
 .side-card {
   --tone: var(--blue);
@@ -1744,16 +1740,16 @@ canvas.vault-globe {
   position: relative;
   overflow: hidden;
   display: grid;
-  grid-template-rows: auto auto 1fr auto auto;
-  gap: 18px;
-  padding: clamp(24px, 3vw, 40px);
-  border-radius: calc(var(--radius) + 6px);
+  gap: 12px;
+  padding: clamp(22px, 2.4vw, 30px);
+  border-radius: calc(var(--radius) + 4px);
   border: 1px solid var(--line-2);
   background:
-    radial-gradient(120% 80% at 0% 0%, var(--tone-soft), transparent 60%),
+    radial-gradient(120% 90% at 0% 0%, var(--tone-soft), transparent 60%),
     var(--panel);
   backdrop-filter: blur(8px);
   min-width: 0;
+  cursor: pointer;
   transition:
     opacity 0.5s,
     filter 0.5s,
@@ -1766,7 +1762,7 @@ canvas.vault-globe {
   --tone-soft: rgba(140, 123, 255, 0.16);
   --tone-grad: linear-gradient(120deg, #8c7bff, #6a58f0 60%, #6fd3ff);
   background:
-    radial-gradient(120% 80% at 100% 0%, var(--tone-soft), transparent 60%),
+    radial-gradient(120% 90% at 100% 0%, var(--tone-soft), transparent 60%),
     var(--panel);
   transition-delay: 0.1s;
 }
@@ -1784,11 +1780,13 @@ canvas.vault-globe {
 .side-card.lp::before {
   transform-origin: right center;
 }
-.side-card:hover {
+.side-card:hover,
+.side-card:focus-within {
   border-color: var(--tone);
   box-shadow: 0 24px 60px -30px rgba(35, 37, 46, 0.45);
 }
-.side-card:hover::before {
+.side-card:hover::before,
+.side-card:focus-within::before {
   transform: scaleX(1);
 }
 .side-top {
@@ -1796,10 +1794,31 @@ canvas.vault-globe {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  min-height: 56px;
+}
+.side-card .side-icon.shield-xl {
+  width: 52px;
+}
+.fx-lock {
+  width: 148px;
+  height: auto;
+}
+/* le cours se trace, puis la barre du taux bloqué (mêmes classes que le bouclier) */
+.fx-lock.reveal .shield-line,
+.fx-lock.reveal .shield-check {
+  stroke-dashoffset: 1;
+}
+.fx-lock.reveal.in .shield-line {
+  transition: stroke-dashoffset 1s cubic-bezier(0.6, 0, 0.4, 1) 0.15s;
+  stroke-dashoffset: 0;
+}
+.fx-lock.reveal.in .shield-check {
+  transition: stroke-dashoffset 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) 1.05s;
+  stroke-dashoffset: 0;
 }
 .side-tag {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 11px;
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--tone);
@@ -1812,36 +1831,55 @@ canvas.vault-globe {
 }
 .side-title {
   font-weight: 700;
-  font-size: clamp(36px, 4.2vw, 60px);
-  line-height: 0.95;
-  letter-spacing: -0.05em;
+  font-size: clamp(30px, 3.2vw, 44px);
+  line-height: 1;
+  letter-spacing: -0.045em;
   color: var(--ink);
+}
+.side-pitch {
+  color: var(--text);
+  font-size: 16px;
 }
 .side-card.lp .side-title,
 .side-card.lp .side-pitch {
   text-align: right;
 }
-.side-card.lp .side-pitch {
-  justify-self: end;
+/* bloc qui se déplie au survol (0fr → 1fr) */
+.side-more-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  margin-top: -12px;
+  transition:
+    grid-template-rows 0.5s cubic-bezier(0.2, 0.7, 0.2, 1),
+    opacity 0.35s,
+    margin-top 0.5s cubic-bezier(0.2, 0.7, 0.2, 1);
 }
-.side-pitch {
-  color: var(--text);
-  font-size: 17px;
-  max-width: 38ch;
+.side-more-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+.side-card:hover .side-more-wrap,
+.side-card:focus-within .side-more-wrap {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  margin-top: 0;
 }
 .side-facts {
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 12px 0 2px;
+  border-top: 1px solid var(--line-2);
   display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
 }
 .side-facts li {
   display: grid;
-  grid-template-columns: 88px 1fr;
-  align-items: baseline;
-  gap: 16px;
-  padding: 12px 0;
-  border-top: 1px solid var(--line-2);
+  gap: 2px;
+}
+.side-card.lp .side-facts li {
+  text-align: right;
 }
 .side-facts b {
   font-weight: 700;
@@ -1852,14 +1890,15 @@ canvas.vault-globe {
   white-space: nowrap;
 }
 .side-facts span {
-  color: var(--ink);
-  font-size: 15px;
+  color: var(--muted);
+  font-size: 13px;
 }
 .side-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 18px;
+  gap: 16px;
+  margin-top: 4px;
 }
 .side-card.lp .side-actions {
   flex-direction: row-reverse;
@@ -1873,19 +1912,25 @@ canvas.vault-globe {
 }
 .side-more {
   color: var(--tone);
-  font-size: 15px;
+  font-size: 14px;
+  opacity: 0;
+  transition: opacity 0.35s;
+}
+.side-card:hover .side-more,
+.side-card:focus-within .side-more {
+  opacity: 1;
 }
 .sides-or {
   align-self: center;
   display: grid;
   place-items: center;
-  width: 54px;
-  height: 54px;
+  width: 48px;
+  height: 48px;
   border-radius: 50%;
   border: 1px solid var(--line-2);
   background: var(--bg-2);
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 11px;
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--muted);
@@ -1901,6 +1946,23 @@ canvas.vault-globe {
 .sides-skip:hover {
   color: var(--ink);
 }
+@media (hover: hover) and (min-width: 821px) {
+  .sides-grid:has(.side-card:hover) .side-card:not(:hover) {
+    opacity: 0.6;
+    filter: saturate(0.6);
+  }
+}
+/* tactile : pas de survol, on montre les chiffres d'emblée */
+@media (hover: none) {
+  .side-more-wrap {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    margin-top: 0;
+  }
+  .side-more {
+    opacity: 1;
+  }
+}
 /* les sections détaillées reprennent la couleur de leur côté */
 .about-split.alt .section-num {
   color: var(--pink-ink);
@@ -1909,13 +1971,10 @@ canvas.vault-globe {
   .sides-grid {
     grid-template-columns: 1fr;
   }
-  .side-facts li {
-    grid-template-columns: 72px 1fr;
-  }
   .sides-or {
     justify-self: center;
-    width: 44px;
-    height: 44px;
+    width: 40px;
+    height: 40px;
     margin: -6px 0;
   }
   .side-card.lp .side-top,
@@ -1923,17 +1982,19 @@ canvas.vault-globe {
     flex-direction: row;
   }
   .side-card.lp .side-title,
-  .side-card.lp .side-pitch {
+  .side-card.lp .side-pitch,
+  .side-card.lp .side-facts li {
     text-align: left;
-  }
-  .side-card.lp .side-pitch {
-    justify-self: start;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .sides-grid,
   .side-card,
-  .side-card::before {
+  .side-card::before,
+  .side-more-wrap {
     transition: none;
+  }
+  .fx-lock.reveal .shield-line,
+  .fx-lock.reveal .shield-check {
+    stroke-dashoffset: 0;
   }
 }

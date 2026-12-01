@@ -6,6 +6,7 @@ import { fmtUsdc } from '../shared/contract'
 import { BRAND, TRADABLE } from '../shared/config'
 import { usePoolStats } from '../shared/usePool'
 import { openVault } from '../vault/entry'
+import { FxLock } from '../visual/FxLock'
 import { Layers } from '../visual/Layers'
 import { Shield } from '../visual/Shield'
 
@@ -66,29 +67,47 @@ type SideProps = {
   onMore: () => void
 }
 
-/** Une des deux cases du choix : même gabarit des deux côtés, seule la couleur et l'icône changent. */
+/** Une des deux cases du choix : même gabarit des deux côtés, seules la couleur et l'icône changent.
+ *  Au repos : l'essentiel et le bouton. Au survol : trois chiffres et le lien vers la section détaillée.
+ *  Toute la case mène à l'app ; le bouton reste là pour le clavier. */
 function SideCard({ tone, icon, tag, title, pitch, facts, cta, onCta, onMore }: SideProps) {
   return (
-    <article className={`side-card ${tone} reveal`}>
+    <article className={`side-card ${tone} reveal`} onClick={onCta}>
       <div className="side-top">
         {icon}
         <span className="side-tag">{tag}</span>
       </div>
       <h3 className="side-title">{title}</h3>
       <p className="side-pitch">{pitch}</p>
-      <ul className="side-facts">
-        {facts.map(([k, l]) => (
-          <li key={l}>
-            <b>{k}</b>
-            <span>{l}</span>
-          </li>
-        ))}
-      </ul>
+      <div className="side-more-wrap">
+        <div className="side-more-inner">
+          <ul className="side-facts">
+            {facts.map(([k, l]) => (
+              <li key={l}>
+                <b>{k}</b>
+                <span>{l}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
       <div className="side-actions">
-        <button className="btn btn-primary btn-enter" onClick={onCta}>
+        <button
+          className="btn btn-primary btn-enter"
+          onClick={(e) => {
+            e.stopPropagation()
+            onCta()
+          }}
+        >
           {cta} <span aria-hidden>→</span>
         </button>
-        <button className="link side-more" onClick={onMore}>
+        <button
+          className="link side-more"
+          onClick={(e) => {
+            e.stopPropagation()
+            onMore()
+          }}
+        >
           How it works ↓
         </button>
       </div>
@@ -140,14 +159,14 @@ export function About() {
         <div className="sides-grid">
           <SideCard
             tone="sme"
-            icon={<Shield className="shield-xl side-icon reveal" />}
+            icon={<FxLock className="side-icon reveal" />}
             tag="For businesses"
             title="I need protection"
-            pitch="You owe a supplier in a foreign currency. Lock the rate today, pay what was promised on the due date."
+            pitch="Lock today’s FX rate for a payment you’ll make later."
             facts={[
-              ['~0.6%', 'of the invoice, all-in, for 90 days'],
-              ['5–20%', 'protection margin, your choice'],
-              ['0', 'credit line or margin call'],
+              ['~0.6%', 'all-in, 90 days'],
+              ['5–20%', 'protection band'],
+              ['0', 'credit line'],
             ]}
             cta="Hedge an invoice"
             onCta={() => openVault('sme')}
@@ -161,11 +180,11 @@ export function About() {
             icon={<Layers className="shield-xl side-icon reveal" />}
             tag="For investors"
             title="I want to earn"
-            pitch="Supply USDC to the vault that backs every hedge. Pick the Safe or the Dynamic tranche and collect the fees."
+            pitch="Back the hedges with USDC and earn a fee on each."
             facts={[
-              ['0.5%', 'spread on every hedge opened'],
-              ['2', 'tranches: Safe paid first, Dynamic takes the swings'],
-              ['0', 'credit risk: max losses reserved upfront'],
+              ['0.5%', 'per hedge'],
+              ['2', 'tranches'],
+              ['0', 'credit risk'],
             ]}
             cta="Supply USDC"
             onCta={() => openVault('lp')}
