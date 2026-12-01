@@ -101,15 +101,16 @@ Moins de contrat, plus de transversal : Lancelot reprend le refus des dépôts, 
 | Quand | Tâche | Lot | Effort |
 |---|---|---|---|
 | S47 | Vérifier Reflector sur mainnet : cours le week-end, prolongation du flux peso (expire le 21/11), coût | E | 0,5 |
-| S47 | `checked_mul` dans `to_usdc` et `mul_div`, code 313 | B7 (pricing) | 0,5 |
-| S47 | Âge maximal du prix à l'ouverture ramené à 600 s | B8 (pricing) | 0,5 |
+| S47 | `checked_mul` dans `to_usdc` et `mul_div`, code 313 (fait) | B7 (pricing) | 0,5 |
+| S47 | Âge maximal du prix à l'ouverture ramené à 600 s (fait) | B8 (pricing) | 0,5 |
 | S47-S48 | Lecture du cours d'échéance : cours figé, premier cours dans l'heure, constat d'absence (fait, mergé le 24/11) | B1 (pricing) | 1 |
-| Sprint S1 | **[Instaward]** Fixing en TWAP sur ~30 min (moyenne de cours de l'historique Reflector) avec bornes de cohérence et contrôle de fraîcheur, à la place du cours unique ; property tests du fixing | Livrable 1 | 2 |
+| Sprint S1 | **[Instaward]** Fixing en TWAP sur ~30 min (moyenne de cours de l'historique Reflector) avec bornes de cohérence et contrôle de fraîcheur, à la place du cours unique ; property tests du fixing (fait : 6 relevés à 300 s, borne de 2 %, médiane si incohérent ; taux figés à l'ouverture pour la sortie anticipée ; dans `main` le 30/11 avec les correctifs d'audit) | Livrable 1 | 2 |
 | S48 | `admin.rs` : transfert d'admin en deux temps, pause avec clé de garde, upgrade, événements sur les réglages, contrôle des décimales de l'oracle (fait ; hors périmètre Instaward, sert au mainnet) | B10 | 3 |
-| S48 | Repris à Hugo, dans `vault.rs` : dépôt refusé tant qu'une couverture échue attend, `pending_settlements` (après B1 et B4) **[Instaward, livrable 1]** | B3 | 2 |
-| S48 | Repris à Hugo, dans `vault.rs` : liste blanche des LP, compteur du notionnel total | B9 (vault) | 1 |
-| S48 | Repris à Hugo, dans `vault.rs` : part du protocole côté vault | B11 (vault) | 0,5 |
-| S49 | Repris à Hugo : `setup-testnet.sh`, redéploiement, parcours complet rejoué. **[Instaward]** Le pool doit être branché sur **Reflector FX testnet**, plus sur le mock-oracle ; release taguée et `cargo test` dans la CI | — | 1,5 |
+| S48 | Repris à Hugo, dans `vault.rs` : dépôt refusé tant qu'une couverture échue attend, `pending_settlements` (après B1 et B4) **[Instaward, livrable 1]** (fait le 30/11 sur `lancelot/b3-protocol-fee` : liste bornée des échéances ouvertes, refus 113, plafond de 100 couvertures en 121 ; à relire par Hugo) | B3 | 2 |
+| Après l'audit | **Dépôt en deux temps** : le LP passe un ordre de dépôt, exécuté au moment opportun (aucune couverture dans la fenêtre du fixing ni en attente de règlement), au prix de ce moment-là. Remplace le blocage de B3, qui gêne les dépôts à gros volume et laisse passer un dépôt juste avant l'échéance (voir `decisions-contrat.md`) | B3 bis | 2 |
+| S48 | Repris à Hugo, dans `vault.rs` : liste blanche des LP, compteur du notionnel total (fait) | B9 (vault) | 1 |
+| S48 | Repris à Hugo, dans `vault.rs` : part du protocole côté vault (à faire : compteur à part hors capital des LP, retrait admin, taux admin à 0 par défaut ; Clément fait le côté couverture) | B11 (vault) | 0,5 |
+| S49 | Repris à Hugo : `setup-testnet.sh`, redéploiement, parcours complet rejoué. **[Instaward]** Le pool doit être branché sur **Reflector FX testnet**, plus sur le mock-oracle ; release taguée et `cargo test` dans la CI. Reste dans les scripts : liste blanche des LP de démo et `seed-lp-*` (sinon 114), mise à jour du code en deux temps (`propose_upgrade` puis `upgrade`) ; heures de marché coupées sur le mock-oracle et dépôts senior ouverts : déjà faits | — | 1,5 |
 | Sprint S2 | **[Instaward]** Pool USDC/MXN de test créé et financé sur l'AMM Soroban choisi (avec Clément) | Livrable 2 | 1 |
 | S49 | Dossier pour l'audit, partie outillée : rapport Scout, fuzzing des fonctions de calcul | B12 | 1 |
 | S50-S51 | Skew de prix (0,25 à 1 %), calibré avec `sim/` | 1 bis | 3 |
