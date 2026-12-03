@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Hugo Thomas, Clément Darmon, Lancelot Watelle. All rights reserved. See LICENSE.
 // [FRONT] Deuxième écran de l'accueil : le choix du côté, en écran coupé en deux. À gauche (bleu) les entreprises,
-// sur un cours de change qui se fige ; à droite (violet) les investisseurs, sur le pool qui monte. Même poids des deux
+// sur un cours de change qui se fige ; à droite (violet) les investisseurs, sur le pool qui adosse les couvertures. Même poids des deux
 // côtés au repos ; au survol, une moitié s'élargit et l'autre s'efface. Toute la moitié mène à son espace ; le bouton
 // reste là pour le clavier (et sert de point de départ quand il glisse dans la barre du haut, cf. Dock).
 import { go, type Route } from '../shared/router'
@@ -35,10 +35,10 @@ const SIDES: Side[] = [
     tone: 'lp',
     tag: 'For investors',
     title: ['I want', 'to earn'],
-    pitch: 'Back the hedges with USDC and earn a fee on every one of them.',
+    pitch: 'Back the hedges with USDC, at the risk level you choose, and earn a fee on each one.',
     facts: [
       ['0.5%', 'per hedge'],
-      ['2', 'tranches'],
+      ['2', 'risk levels'],
       ['0', 'credit risk'],
     ],
     cta: 'Start investing',

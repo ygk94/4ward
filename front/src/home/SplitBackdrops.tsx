@@ -4,9 +4,16 @@
 // - `fx` (entreprise, bleu) : le geste de l'icône FxLock en grand. Un cours de change se trace en s'agitant, puis la
 //   couverture le fige : un point, une ligne horizontale qui file vers la droite, la bande de protection autour ; le
 //   cours évité continue en pointillé pâle. Puis tout s'efface et un nouveau cours repart.
-// - `pool` (investisseur, violet) : un graphique en points (façon vault) dont les colonnes montent ; une nouvelle
-//   colonne arrive à droite et la série glisse doucement vers la gauche.
+// - `pool` (investisseur, violet) : « Parity Orbit ». Le globe en points des continents (même masque que le panneau
+//   pool) au centre, l'orbite des devises inclinée autour comme un anneau de planète, et l'hexagone plein = le pool.
+//   Une couverture est toujours une devise contre le dollar (le pool ne détient que des USDC) : un arc bleu se trace
+//   entre New York et la ville de la devise, le pool envoie de la liquidité jusqu'à l'arc qui passe en violet (adossé),
+//   un point le parcourt, puis la commission revient au pool. À chaque commission le pool grossit et le rendement
+//   cumulé monte ; plein, il repart petit. La souris fait pivoter un peu l'orbite.
+//   (Ancien fond en colonnes de points : commit 8670e17.)
 import { useEffect, useRef } from 'react'
+import { CITIES } from '../visual/cities'
+import { isCoast, isLand } from '../visual/landMask'
 
 type Kind = 'fx' | 'pool'
 
@@ -27,6 +34,29 @@ function walk(n: number, vol: number) {
 /** Cycle du cours figé (s) : tracé du cours, couverture, cours évité, pause, effacement. */
 const FX = { draw: 2.6, lock: 0.7, after: 2.6, hold: 1.4, fade: 0.8 }
 const FX_CYCLE = FX.draw + FX.lock + FX.after + FX.hold + FX.fade
+
+// --- pool ---
+const INK = '35, 37, 46'
+const V = '140, 123, 255'
+const VI = '106, 88, 240'
+const BLUE = '47, 107, 255'
+const MONO = '"Geist Mono", ui-monospace, monospace'
+const RAD = Math.PI / 180
+/** Phases d'une couverture (s) : tracé de l'arc, liquidité envoyée, vie, commission qui revient, effacement. */
+const HEDGE = { open: 0.7, back: 0.6, live: 1.6, settle: 0.7, end: 0.5 }
+const HEDGE_TOTAL = HEDGE.open + HEDGE.back + HEDGE.live + HEDGE.settle + HEDGE.end
+/** Taille du pool (× rayon de base) : départ, gain par commission, plafond avant de repartir. */
+const SIZE = { start: 0.5, step: 0.22, max: 1.8 }
+const ORBIT = ['EUR', 'BRL', 'MXN', 'USD', 'ARS']
+type P3 = [number, number, number]
+const toVec = ([lat, lon]: [number, number]): P3 => [Math.cos(lat * RAD) * Math.sin(lon * RAD), Math.sin(lat * RAD), Math.cos(lat * RAD) * Math.cos(lon * RAD)]
+interface Hedge {
+  cur: string
+  t0: number
+  a: P3
+  b: P3
+  paid: boolean
+}
 
 export function SplitBackdrop({ kind }: { kind: Kind }) {
   const ref = useRef<HTMLCanvasElement>(null)
@@ -54,18 +84,31 @@ export function SplitBackdrop({ kind }: { kind: Kind }) {
     let series = walk(N * 2, 0.3)
     let cycle = -1
 
-    // --- pool : colonnes de points qui montent ---
-    const COLS = 34
-    const pool: number[] = []
-    let level = 0.25
-    const pushCol = () => {
-      level = Math.min(0.9, Math.max(0.15, level + (Math.random() - 0.32) * 0.07))
-      pool.push(level)
-      if (pool.length > COLS + 2) pool.shift()
+    // --- pool : orbite, couvertures, taille du pool ---
+    const orbit = ORBIT.map((code, i) => ({ code, a: (i / ORBIT.length) * Math.PI * 2 + 0.4 }))
+    const hedges: Hedge[] = []
+    let comp = 0
+    let compV = 0
+    let core = 0
+    let mouse = 0
+    let mouseT = 0
+    let nextHedge = 1
+    let size = reduced ? 1.1 : SIZE.start
+    let shown = size
+    let sizeV = 0
+    let earned = reduced ? 1.5 : 0
+    let resetAt = 0
+    let lastT = 0
+    const half = canvas.closest<HTMLElement>('.split-half')
+    const onMove = (e: PointerEvent) => {
+      const r = half!.getBoundingClientRect()
+      mouseT = ((e.clientX - r.left) / r.width - 0.5) * 0.5
     }
-    for (let i = 0; i < COLS + 2; i++) pushCol()
-    const COL_EVERY = 0.9
-    let lastCol = 0
+    const onLeave = () => (mouseT = 0)
+    if (kind === 'pool' && half) {
+      half.addEventListener('pointermove', onMove)
+      half.addEventListener('pointerleave', onLeave)
+    }
 
     const start = performance.now()
     let raf = 0
@@ -188,63 +231,267 @@ export function SplitBackdrop({ kind }: { kind: Kind }) {
       }
     }
 
-    const drawPool = (t: number) => {
-      if (!reduced && t - lastCol > COL_EVERY) {
-        lastCol = t
-        pushCol()
-      }
-      // glissement continu entre deux arrivées de colonne
-      const slideU = reduced ? 0 : clamp01((t - lastCol) / COL_EVERY)
-      const top = H * 0.08
-      const band = H * 0.32
-      const bottom = top + band
-      const colW = (W * 0.9) / COLS
-      const x0 = W * 0.05 - slideU * colW
-      const dot = Math.max(2, Math.min(3.2, colW * 0.18))
-      const rowH = dot * 2.6
-      const rows = Math.floor(band / rowH)
-
-      // grille pâle
-      ctx.globalAlpha = 0.12
-      ctx.fillStyle = '#23252e'
+    const label = (text: string, x: number, y: number, a: number, align: CanvasTextAlign = 'center', px = 11) => {
+      ctx.font = `500 ${px}px ${MONO}`
+      ctx.textAlign = align
+      ctx.textBaseline = 'middle'
+      ctx.fillStyle = `rgba(${INK}, ${a})`
+      ctx.letterSpacing = '1.5px'
+      ctx.fillText(text, x, y)
+      ctx.letterSpacing = '0px'
+    }
+    const hexPath = (x: number, y: number, r: number) => {
       ctx.beginPath()
-      for (let c = 0; c <= COLS; c++)
-        for (let r = 0; r < rows; r++) ctx.rect(W * 0.05 + c * colW - 0.7, bottom - r * rowH - 0.7, 1.4, 1.4)
+      for (let i = 0; i < 6; i++) {
+        const a = -Math.PI / 2 + (i * Math.PI) / 3
+        if (i) ctx.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r)
+        else ctx.moveTo(x + Math.cos(a) * r, y + Math.sin(a) * r)
+      }
+      ctx.closePath()
+    }
+    const dot = (x: number, y: number, r: number, fill: string) => {
+      ctx.fillStyle = fill
+      ctx.beginPath()
+      ctx.arc(x, y, r, 0, Math.PI * 2)
       ctx.fill()
+    }
 
-      // colonnes du pool : violet, la dernière arrive en montant
-      for (let c = 0; c < pool.length; c++) {
-        const x = x0 + c * colW
-        if (x < W * 0.03 || x > W * 0.97) continue
-        const isNew = c === pool.length - 1
-        const h = pool[c] * (isNew ? easeOut(slideU) : 1)
-        const n = Math.floor(h * rows)
-        const edge = clamp01(Math.min((x - W * 0.03) / (W * 0.08), (W * 0.97 - x) / (W * 0.08)))
-        ctx.globalAlpha = 0.75 * edge
-        ctx.fillStyle = c >= pool.length - 3 ? '#6a58f0' : '#8c7bff'
-        ctx.beginPath()
-        for (let r = 0; r < n; r++) {
-          const wob = Math.sin(t * 2 + c * 0.7 + r) * 0.4
-          ctx.rect(x - dot / 2 + wob, bottom - r * rowH - dot / 2, dot, dot)
+    const drawPool = (t: number) => {
+      const dt = Math.min(0.05, t - lastT)
+      lastT = t
+      // zone du dessin : haut de la moitié (le texte est dessous), échelle par rapport à une maquette 350 × 300
+      const k = Math.min(W / 350, (H * 0.42) / 300)
+      const cx = W * 0.5
+      const cy = H * 0.25
+      mouse += (mouseT - mouse) * (1 - Math.exp(-dt * 3))
+      const yaw = Math.sin(t * 0.18) * 0.22 + mouse
+      const pitch = 0.5 + Math.sin(t * 0.13) * 0.05
+      // plan de l'orbite → écran (lacet, tangage, perspective) ; z > 0 = loin
+      const P = ([x, y, z]: P3): P3 => {
+        const x1 = x * Math.cos(yaw) + z * Math.sin(yaw)
+        const z1 = -x * Math.sin(yaw) + z * Math.cos(yaw)
+        const y2 = y * Math.cos(pitch) - z1 * Math.sin(pitch)
+        const z2 = y * Math.sin(pitch) + z1 * Math.cos(pitch)
+        const s = 900 / (900 + z2)
+        return [cx + x1 * s, cy + y2 * s, z2]
+      }
+      const inPlane = (r: number, a: number): P3 => [Math.cos(a) * r, 0, Math.sin(a) * r]
+      const depthA = (z: number, r: number, near: number, far: number) => far + (near - far) * clamp01((r - z) / (2 * r))
+      /** Cercle de l'orbite ; `part` coupe l'arrière (derrière le globe) de l'avant. */
+      const ring = (r: number, rgb: string, near: number, far: number, dash = 0, rot = 0, part: 'all' | 'back' | 'front' = 'all') => {
+        let prev: P3 | null = null
+        for (let i = 0; i <= 120; i++) {
+          const p = P(inPlane(r, (i / 120) * Math.PI * 2 + rot))
+          if (prev && (!dash || Math.floor(i / dash) % 2 === 0)) {
+            const zm = (prev[2] + p[2]) / 2
+            if (part === 'all' || (part === 'back') === zm >= 0) {
+              ctx.strokeStyle = `rgba(${rgb}, ${depthA(zm, r, near, far)})`
+              ctx.beginPath()
+              ctx.moveTo(prev[0], prev[1])
+              ctx.lineTo(p[0], p[1])
+              ctx.stroke()
+            }
+          }
+          prev = p
         }
-        ctx.fill()
       }
 
-      // ligne de tendance (valeur de la part) au sommet des colonnes
-      ctx.globalAlpha = 0.5
-      ctx.strokeStyle = '#6a58f0'
-      ctx.lineWidth = 1.4
-      ctx.beginPath()
-      let first = true
-      for (let c = 0; c < pool.length - 1; c++) {
-        const x = x0 + c * colW
-        if (x < W * 0.03 || x > W * 0.97) continue
-        const yy = bottom - Math.floor(pool[c] * rows) * rowH - rowH
-        if (first) ctx.moveTo(x, yy)
-        else ctx.lineTo(x, yy)
-        first = false
+      // taille du pool : ressort vers la cible ; plein, il reste un instant puis repart petit
+      if (resetAt && t > resetAt) {
+        size = SIZE.start
+        earned = 0
+        resetAt = 0
       }
+      sizeV += ((size - shown) * 40 - sizeV * 7) * dt
+      shown += sizeV * dt
+      const r0 = 16 * k * shown
+      const GR = 64 * k
+      const r2 = 94 * k
+      const r3 = 140 * k
+      ctx.lineWidth = 1
+
+      for (const c of orbit) c.a += 0.1 * dt
+      compV += (-comp * 18 - compV * 5) * dt
+      comp += compV * dt
+
+      // globe centré sur l'Atlantique (les cinq villes restent visibles), léger balancement
+      const lonRot = (-45 + 22 * Math.sin(t * 0.1)) * RAD
+      const gp = 6 * RAD
+      const [cl, sl, cp, sp] = [Math.cos(lonRot), Math.sin(lonRot), Math.cos(gp), Math.sin(gp)]
+      const gview = (v: P3, lift = 1): P3 => {
+        const x = v[0] * cl - v[2] * sl
+        const z1 = v[0] * sl + v[2] * cl
+        return [cx + x * GR * lift, cy - (v[1] * cp - z1 * sp) * GR * lift, v[1] * sp + z1 * cp]
+      }
+
+      // nouvelle couverture, une à la fois : USD contre une devise dont la ville est visible avec New York
+      if (!reduced && t > nextHedge && hedges.length === 0) {
+        const free = ['MXN', 'BRL', 'ARS', 'EUR'].filter((c) => gview(toVec(CITIES[c]))[2] > 0.15)
+        if (gview(toVec(CITIES.USD))[2] > 0.15 && free.length) {
+          const cur = free[Math.floor(Math.random() * free.length)]
+          hedges.push({ cur, t0: t, a: toVec(CITIES.USD), b: toVec(CITIES[cur]), paid: false })
+          compV += 1.1
+          nextHedge = t + HEDGE_TOTAL + 0.2 + Math.random() * 0.6
+        } else nextHedge = t + 0.3
+      }
+
+      // 1. arrière : anneau marché gradué, moitié arrière de l'anneau en pointillés
+      ring(r3, INK, 0.32, 0.1)
+      for (let i = 0; i < 12; i++) {
+        const a = (i * Math.PI) / 6
+        const [p1, p2] = [P(inPlane(r3, a)), P(inPlane(r3 - 6 * k, a))]
+        ctx.strokeStyle = `rgba(${INK}, ${depthA(p1[2], r3, 0.4, 0.12)})`
+        ctx.beginPath()
+        ctx.moveTo(p1[0], p1[1])
+        ctx.lineTo(p2[0], p2[1])
+        ctx.stroke()
+      }
+      ring(r2, V, 0.6, 0.18, 3, comp * 0.14, 'back')
+
+      // 2. globe en points : grille régulière à l'écran, chaque point prend la couleur du lieu sous lui
+      const ROWS = 48
+      const g = (2 * GR) / ROWS
+      for (let r = 0; r < ROWS; r++)
+        for (let c = 0; c < ROWS; c++) {
+          const x = ((c + 0.5) / ROWS) * 2 - 1
+          const y = 1 - ((r + 0.5) / ROWS) * 2
+          const rho = Math.hypot(x, y)
+          if (rho > 1) continue
+          const z = Math.sqrt(1 - rho * rho)
+          const y1 = y * cp + z * sp
+          const z1 = -y * sp + z * cp
+          const lat = Math.asin(Math.max(-1, Math.min(1, y1))) / RAD
+          const lon = Math.atan2(x * cl + z1 * sl, -x * sl + z1 * cl) / RAD
+          const land = isLand(lat, lon)
+          const f = 0.5 + 0.5 * z
+          dot(cx + x * GR, cy - y * GR, g * (land ? 0.34 : 0.26), land ? `rgba(${VI}, ${0.9 * f})` : isCoast(lat, lon) ? `rgba(${V}, ${0.3 * f})` : `rgba(${V}, ${0.08 * f})`)
+        }
+
+      // 3. le pool : hexagone plein, qui s'éclaire quand une commission rentre
+      core *= Math.exp(-dt * 1.8)
+      const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, r0 * 2.2)
+      glow.addColorStop(0, 'rgba(251, 248, 241, 0.75)')
+      glow.addColorStop(0.6, `rgba(${V}, ${0.12 + 0.3 * core})`)
+      glow.addColorStop(1, `rgba(${V}, 0)`)
+      ctx.fillStyle = glow
+      ctx.fillRect(cx - r0 * 2.2, cy - r0 * 2.2, r0 * 4.4, r0 * 4.4)
+      hexPath(cx, cy, r0)
+      ctx.fillStyle = `rgba(${VI}, ${0.78 + 0.22 * core})`
+      ctx.fill()
+      ctx.strokeStyle = 'rgba(251, 248, 241, 0.9)'
+      ctx.lineWidth = 1.5
       ctx.stroke()
+      ctx.lineWidth = 1
+      // taille de départ en pointillés : on voit de combien il a grossi
+      hexPath(cx, cy, 16 * k * SIZE.start)
+      ctx.setLineDash([2, 3])
+      ctx.strokeStyle = `rgba(251, 248, 241, ${0.5 * clamp01((shown - SIZE.start) * 4)})`
+      ctx.stroke()
+      ctx.setLineDash([])
+      if (earned > 0) {
+        const txt = `+${earned.toFixed(1)}%`
+        const ty = cy + r0 + 11
+        ctx.font = `600 10px ${MONO}`
+        const w = ctx.measureText(txt).width + 8
+        ctx.fillStyle = 'rgba(251, 248, 241, 0.85)'
+        ctx.fillRect(cx - w / 2, ty - 7, w, 14)
+        label(txt, cx, ty, 0.75, 'center', 10)
+      }
+
+      // 4. couvertures : arc entre les villes, liquidité du pool, vie, commission qui revient
+      const lit = new Set<string>()
+      for (let i = hedges.length - 1; i >= 0; i--) {
+        const h = hedges[i]
+        const age = t - h.t0
+        if (age > HEDGE_TOTAL) {
+          hedges.splice(i, 1)
+          continue
+        }
+        lit.add('USD')
+        lit.add(h.cur)
+        // grand cercle entre les deux villes, soulevé au-dessus du globe
+        const om = Math.acos(Math.max(-1, Math.min(1, h.a[0] * h.b[0] + h.a[1] * h.b[1] + h.a[2] * h.b[2])))
+        const lift = 0.14 + 0.25 * (om / Math.PI)
+        const at = (u: number) => {
+          const s1 = Math.sin((1 - u) * om) / Math.sin(om || 1e-6)
+          const s2 = Math.sin(u * om) / Math.sin(om || 1e-6)
+          return gview([h.a[0] * s1 + h.b[0] * s2, h.a[1] * s1 + h.b[1] * s2, h.a[2] * s1 + h.b[2] * s2], 1 + lift * Math.sin(Math.PI * u))
+        }
+        const fadeOut = 1 - clamp01((age - (HEDGE_TOTAL - HEDGE.end)) / HEDGE.end)
+        const drawn = easeOut(clamp01(age / HEDGE.open))
+        const backed = clamp01((age - HEDGE.open - HEDGE.back * 0.8) / 0.3)
+        // l'arc : bleu fin (la couverture demandée), puis violet plein une fois adossé au pool
+        ctx.lineWidth = 1 + backed * 0.8
+        ctx.strokeStyle = backed > 0 ? `rgba(${VI}, ${0.9 * fadeOut})` : `rgba(${BLUE}, ${0.8 * fadeOut})`
+        ctx.beginPath()
+        for (let n = 0; n <= 40; n++) {
+          const p = at((n / 40) * drawn)
+          if (n) ctx.lineTo(p[0], p[1])
+          else ctx.moveTo(p[0], p[1])
+        }
+        ctx.stroke()
+        ctx.lineWidth = 1
+        for (const v of [h.a, h.b]) {
+          const p = gview(v)
+          dot(p[0], p[1], 2.4, `rgba(${VI}, ${fadeOut})`)
+        }
+        // fil du pool au sommet de l'arc
+        const apex = at(0.5)
+        const ctrl = [(cx + apex[0]) / 2 + (apex[1] - cy) * 0.25, (cy + apex[1]) / 2 - (apex[0] - cx) * 0.25]
+        const onThread = (u: number) => [
+          (1 - u) * (1 - u) * cx + 2 * (1 - u) * u * ctrl[0] + u * u * apex[0],
+          (1 - u) * (1 - u) * cy + 2 * (1 - u) * u * ctrl[1] + u * u * apex[1],
+        ]
+        const threadA = clamp01((age - HEDGE.open) / 0.3) * fadeOut
+        if (threadA > 0) {
+          ctx.setLineDash([2, 4])
+          ctx.strokeStyle = `rgba(${VI}, ${0.45 * threadA})`
+          ctx.beginPath()
+          ctx.moveTo(cx, cy)
+          ctx.quadraticCurveTo(ctrl[0], ctrl[1], apex[0], apex[1])
+          ctx.stroke()
+          ctx.setLineDash([])
+        }
+        const out = clamp01((age - HEDGE.open) / HEDGE.back)
+        if (out > 0 && out < 1) {
+          const [x, y] = onThread(easeOut(out))
+          dot(x, y, 2.6, `rgba(${VI}, 1)`)
+        }
+        const live = clamp01((age - HEDGE.open - HEDGE.back) / HEDGE.live)
+        if (live > 0 && live < 1) {
+          const p = at((live * 2) % 1)
+          dot(p[0], p[1], 2.2, `rgba(${VI}, ${0.9 * fadeOut})`)
+        }
+        const back = clamp01((age - HEDGE.open - HEDGE.back - HEDGE.live) / HEDGE.settle)
+        if (back > 0 && back < 1) {
+          const [x, y] = onThread(1 - easeOut(back))
+          dot(x, y, 2.6, `rgba(${VI}, 1)`)
+          if (back < 0.6) label('+0.5%', x + 8, y - 8, 0.55 * (1 - back / 0.6), 'left', 9)
+        }
+        // la commission arrive au pool : comptée dès que ce moment est passé (même si aucune image n'y est tombée)
+        if (back > 0.92 && !h.paid) {
+          h.paid = true
+          core = 1
+          earned += 0.5
+          size = Math.min(SIZE.max, size + SIZE.step)
+          if (size >= SIZE.max && !resetAt) resetAt = t + 3.5
+        }
+        // paire, poussée vers l'extérieur du globe pour ne pas couvrir l'arc
+        const dx = apex[0] - cx
+        const dy = apex[1] - cy
+        const dl = Math.hypot(dx, dy) || 1
+        label(`USD / ${h.cur}`, apex[0] + (dx / dl) * 16, apex[1] + (dy / dl) * 12, 0.55 * clamp01((age - HEDGE.open * 0.6) / 0.4) * fadeOut, dx < -8 ? 'right' : dx > 8 ? 'left' : 'center', 9)
+      }
+
+      // 5. avant : moitié avant de l'anneau en pointillés, devises (celles de la couverture s'allument)
+      ring(r2, V, 0.6, 0.18, 3, comp * 0.14, 'front')
+      const tags = orbit.map((c) => ({ c, d: P(inPlane(r3, c.a)), lp: P(inPlane(r3 + 18 * k, c.a)) })).sort((a, b) => b.d[2] - a.d[2])
+      for (const { c, d, lp } of tags) {
+        const near = clamp01((r3 - d[2]) / (2 * r3))
+        const on = lit.has(c.code)
+        dot(d[0], d[1], 1.5 + near + (on ? 1 : 0), on ? `rgba(${VI}, 0.95)` : `rgba(${INK}, ${0.25 + 0.45 * near})`)
+        label(c.code, lp[0], lp[1], on ? 0.85 : 0.22 + 0.4 * near, lp[0] > cx + 8 ? 'left' : lp[0] < cx - 8 ? 'right' : 'center', Math.round(9 + 2 * near))
+      }
     }
 
     const frame = () => {
@@ -266,6 +513,8 @@ export function SplitBackdrop({ kind }: { kind: Kind }) {
       cancelAnimationFrame(raf)
       io.disconnect()
       ro.disconnect()
+      half?.removeEventListener('pointermove', onMove)
+      half?.removeEventListener('pointerleave', onLeave)
     }
   }, [kind])
 

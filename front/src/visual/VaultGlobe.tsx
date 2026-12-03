@@ -5,16 +5,8 @@
 // tourne pour centrer le trajet. L'arc va du dollar vers la devise quand la PME paie un fournisseur
 // étranger, dans l'autre sens quand elle est payée en devise.
 import { useEffect, useRef } from 'react'
+import { CITIES } from './cities'
 import { isCoast, isLand } from './landMask'
-
-/** Ville de chaque devise sur le globe (latitude, longitude). */
-const CITIES: Record<string, [number, number]> = {
-  USD: [40.7, -74.0], // New York
-  MXN: [19.4, -99.1], // Mexico
-  BRL: [-23.5, -46.6], // São Paulo
-  ARS: [-34.6, -58.4], // Buenos Aires
-  EUR: [50.1, 8.7], // Francfort
-}
 
 type V = [number, number, number]
 const RAD = Math.PI / 180
