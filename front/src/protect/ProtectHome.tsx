@@ -22,8 +22,8 @@ export function ProtectHome() {
           <button className="btn btn-primary btn-enter" onClick={() => go('/protect/hedge')}>
             Hedge an invoice <span aria-hidden>→</span>
           </button>
-          <button className="btn btn-ghost btn-enter" onClick={() => go('/protect/hedges')}>
-            My hedges
+          <button className="btn btn-ghost btn-enter" onClick={() => go('/protect/backtest')}>
+            Backtest your payments
           </button>
         </div>
       </section>

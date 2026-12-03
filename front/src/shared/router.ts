@@ -10,13 +10,14 @@ export type Route =
   | '/about'
   | '/faq'
   | '/protect'
+  | '/protect/backtest'
   | '/protect/hedge'
   | '/protect/hedges'
   | '/invest'
   | '/invest/risk'
   | '/invest/position'
 
-const ROUTES: Route[] = ['/', '/about', '/faq', '/protect', '/protect/hedge', '/protect/hedges', '/invest', '/invest/risk', '/invest/position']
+const ROUTES: Route[] = ['/', '/about', '/faq', '/protect', '/protect/backtest', '/protect/hedge', '/protect/hedges', '/invest', '/invest/risk', '/invest/position']
 
 /** Anciennes adresses (liens partagés, vidéo de démo) : renvoyées vers leur équivalent dans les espaces. */
 const LEGACY: Record<string, Route> = {
@@ -39,6 +40,7 @@ export const SPACES: Record<Space, { label: string; tabs: { route: Route; label:
     label: 'Get protected',
     tabs: [
       { route: '/protect', label: 'How it works' },
+      { route: '/protect/backtest', label: 'Backtest' },
       { route: '/protect/hedge', label: 'Hedge an invoice' },
       { route: '/protect/hedges', label: 'My hedges' },
     ],

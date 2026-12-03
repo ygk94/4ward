@@ -4,6 +4,7 @@
 import { useEffect, useRef } from 'react'
 import { Home } from './home/Home'
 import { PositionsPage } from './positions/PositionsPage'
+import { BacktestPage } from './protect/BacktestPage'
 import { ProtectHome } from './protect/ProtectHome'
 import { RiskPage } from './risk/RiskPage'
 import { isHome, SPACES, spaceOf, useRoute, type Route } from './shared/router'
@@ -44,6 +45,7 @@ function App() {
       <main className={`page page-${page} ${dir.current > 0 ? 'slide-fwd' : dir.current < 0 ? 'slide-back' : ''}`} key={page}>
         {isHome(route) && <Home route={route} />}
         {route === '/protect' && <ProtectHome />}
+        {route === '/protect/backtest' && <BacktestPage />}
         {route === '/protect/hedge' && <VaultPage role="sme" />}
         {route === '/protect/hedges' && <PositionsPage view="hedges" />}
         {route === '/invest' && <VaultPage role="lp" />}
