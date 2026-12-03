@@ -142,8 +142,8 @@ export function HedgeScreen({ onDone, onPick }: { onDone: () => void; onPick?: (
       </button>
       <TxStatus state={state} success={(id) => `Hedge #${String(id)} opened.`} />
       {state.step === 'done' && (
-        <button className="link" onClick={() => go('/positions')}>
-          See my positions →
+        <button className="link" onClick={() => go('/protect/hedges')}>
+          See my hedges →
         </button>
       )}
     </div>

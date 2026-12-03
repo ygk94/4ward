@@ -342,6 +342,7 @@ select {
   color: #fff;
 }
 .btn-wallet {
+  white-space: nowrap;
   padding: 8px 4px;
   font-weight: 600;
   font-size: 15px;
@@ -448,10 +449,6 @@ select {
   margin-left: 6px;
   letter-spacing: 0;
   color: var(--sky-ink);
-}
-.home {
-  touch-action: none;
-  overscroll-behavior: none;
 }
 /* Premier affichage de l'accueil (cf. Home.tsx) : le vault se construit seul (~2 s), puis le texte arrive. */
 .display .line {
@@ -1709,18 +1706,6 @@ canvas.vault-globe {
    Même gabarit et même poids au repos ; chaque côté a sa couleur (bleu = protection, violet = rendement)
    et son icône (cours figé / strates). Cases compactes : au repos l'essentiel et le bouton ; au survol,
    trois chiffres se déplient et l'autre case s'efface. Sans survol (tactile), les chiffres restent visibles. */
-.sides {
-  padding: clamp(72px, 12vh, 140px) 0;
-  border-bottom: 1px solid var(--line-2);
-  display: grid;
-  gap: 36px;
-}
-.sides-head {
-  display: grid;
-  gap: 20px;
-  justify-items: center;
-  text-align: center;
-}
 .sides-head .big {
   max-width: none;
 }
@@ -1839,6 +1824,7 @@ canvas.vault-globe {
 .side-pitch {
   color: var(--text);
   font-size: 16px;
+  margin-bottom: 12px;
 }
 .side-card.lp .side-title,
 .side-card.lp .side-pitch {
@@ -1910,16 +1896,6 @@ canvas.vault-globe {
 .side-card.lp .btn-primary:not(:disabled):hover {
   box-shadow: 0 10px 30px -10px rgba(106, 88, 240, 0.55);
 }
-.side-more {
-  color: var(--tone);
-  font-size: 14px;
-  opacity: 0;
-  transition: opacity 0.35s;
-}
-.side-card:hover .side-more,
-.side-card:focus-within .side-more {
-  opacity: 1;
-}
 .sides-or {
   align-self: center;
   display: grid;
@@ -1935,17 +1911,6 @@ canvas.vault-globe {
   text-transform: uppercase;
   color: var(--muted);
 }
-.sides-skip {
-  justify-self: center;
-  font-family: var(--mono);
-  font-size: 12px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-.sides-skip:hover {
-  color: var(--ink);
-}
 @media (hover: hover) and (min-width: 821px) {
   .sides-grid:has(.side-card:hover) .side-card:not(:hover) {
     opacity: 0.6;
@@ -1958,9 +1923,6 @@ canvas.vault-globe {
     grid-template-rows: 1fr;
     opacity: 1;
     margin-top: 0;
-  }
-  .side-more {
-    opacity: 1;
   }
 }
 /* les sections détaillées reprennent la couleur de leur côté */
@@ -1996,5 +1958,370 @@ canvas.vault-globe {
   .fx-lock.reveal .shield-line,
   .fx-lock.reveal .shield-check {
     stroke-dashoffset: 0;
+  }
+}
+
+/* ---- Barre du haut : partie droite (wallet dans les espaces + menu trois barres) ---- */
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+/* onglets de l'espace Invest : pastille violette (bleue côté entreprise) */
+.nav-pills.space-invest .slide-pill {
+  background: var(--pink-ink);
+}
+.nav-pills.space-invest .nav-indicator {
+  box-shadow: 0 6px 18px -8px rgba(106, 88, 240, 0.7);
+}
+.nav-pills.space-invest .nav-pill:hover {
+  border-color: var(--pink-ink);
+  color: var(--pink-ink);
+}
+.nav-pills.space-invest .nav-pill.active,
+.nav-pills .nav-pill.active:hover {
+  color: #fff;
+}
+.menu {
+  position: relative;
+}
+.menu-btn {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: grid;
+  place-content: center;
+  gap: 5px;
+  border: 1px solid var(--line);
+  background: rgba(251, 248, 241, 0.7);
+  backdrop-filter: blur(6px);
+  transition:
+    border-color 0.25s,
+    background 0.25s;
+}
+.menu-btn span {
+  display: block;
+  width: 20px;
+  height: 2.5px;
+  border-radius: 2px;
+  background: var(--blue);
+  transition:
+    transform 0.35s cubic-bezier(0.65, 0, 0.2, 1),
+    opacity 0.2s,
+    width 0.35s cubic-bezier(0.65, 0, 0.2, 1);
+}
+.menu-btn span:nth-child(2) {
+  width: 14px;
+  justify-self: end;
+}
+.menu-btn:hover,
+.menu.open .menu-btn {
+  border-color: var(--blue);
+  background: var(--bg-2);
+}
+.menu-btn:hover span:nth-child(2) {
+  width: 20px;
+}
+/* ouvert : les trois barres deviennent une croix */
+.menu.open .menu-btn span:nth-child(1) {
+  transform: translateY(7.5px) rotate(45deg);
+}
+.menu.open .menu-btn span:nth-child(2) {
+  opacity: 0;
+}
+.menu.open .menu-btn span:nth-child(3) {
+  transform: translateY(-7.5px) rotate(-45deg);
+}
+.menu-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 10px);
+  width: 260px;
+  padding: 8px;
+  border-radius: 14px;
+  background: var(--bg-2);
+  border: 1px solid var(--line-2);
+  box-shadow: 0 24px 60px -20px rgba(35, 37, 46, 0.3);
+  display: grid;
+  gap: 2px;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-6px) scale(0.98);
+  transform-origin: top right;
+  transition:
+    opacity 0.25s,
+    transform 0.3s cubic-bezier(0.2, 0.7, 0.2, 1),
+    visibility 0s 0.3s;
+}
+/* pont invisible entre le bouton et le panneau : le survol ne se perd pas dans l'écart */
+.menu-panel::before {
+  content: '';
+  position: absolute;
+  inset: -12px 0 auto;
+  height: 12px;
+}
+.menu.open .menu-panel {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition:
+    opacity 0.25s,
+    transform 0.3s cubic-bezier(0.2, 0.7, 0.2, 1),
+    visibility 0s;
+}
+.menu-item {
+  display: grid;
+  gap: 1px;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 10px;
+  transition: background 0.2s;
+}
+.menu-item:hover,
+.menu-item:focus-visible {
+  background: var(--blue-soft);
+}
+.menu-label {
+  font-weight: 600;
+  font-size: 17px;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+.menu-hint {
+  font-size: 13px;
+  color: var(--muted);
+}
+.menu-item.active .menu-label {
+  color: var(--blue);
+}
+.menu-item.active .menu-label::after {
+  content: ' ·';
+}
+.menu.open .menu-item {
+  animation: menu-item-in 0.35s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.menu.open .menu-item:nth-child(2) {
+  animation-delay: 0.03s;
+}
+.menu.open .menu-item:nth-child(3) {
+  animation-delay: 0.06s;
+}
+.menu.open .menu-item:nth-child(4) {
+  animation-delay: 0.09s;
+}
+@keyframes menu-item-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+/* ---- Accueil : les deux cases sous le titre ---- */
+.home {
+  grid-template-rows: 1fr auto auto;
+  row-gap: 28px;
+}
+.home-sides {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  position: relative;
+  max-width: none;
+}
+.home-sides .side-card {
+  padding: 22px 24px;
+}
+.home-sides .side-title {
+  font-size: clamp(26px, 2.4vw, 34px);
+}
+.home-sides .side-top {
+  height: 50px;
+  min-height: 0;
+}
+.home-sides .fx-lock {
+  width: 110px;
+}
+.home-sides .side-icon.shield-xl {
+  width: 42px;
+}
+
+/* ---- Pages d'espace (How it works, FAQ) : même rythme que l'About ---- */
+.space-page {
+  padding: 110px var(--gutter) 60px;
+  max-width: 1200px;
+  margin: 0 auto;
+}
+.space-hero {
+  display: grid;
+  gap: 22px;
+  padding-bottom: clamp(40px, 8vh, 80px);
+}
+.space-block {
+  padding: clamp(48px, 9vh, 100px) 0;
+  border-top: 1px solid var(--line-2);
+  display: grid;
+  gap: 28px;
+}
+.space-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px 22px;
+}
+.space-end {
+  justify-items: start;
+}
+.fx-lock-xl {
+  width: clamp(130px, 13vw, 180px);
+  height: auto;
+}
+
+/* ---- FAQ ---- */
+.faq-group {
+  --tone: var(--blue);
+  padding: clamp(28px, 5vh, 48px) 0;
+  border-top: 1px solid var(--line-2);
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) 3fr;
+  gap: 24px;
+  align-items: start;
+}
+.faq-group.lp {
+  --tone: var(--pink-ink);
+}
+.faq-group.all {
+  --tone: var(--muted);
+}
+.faq-group-title {
+  font-family: var(--mono);
+  font-size: 12px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--tone);
+  padding-top: 18px;
+}
+.faq-list {
+  display: grid;
+}
+.faq-item {
+  border-bottom: 1px solid var(--line-2);
+}
+.faq-item summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  padding: 18px 0;
+  font-weight: 600;
+  font-size: clamp(18px, 1.6vw, 22px);
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  transition: color 0.2s;
+}
+.faq-item summary::-webkit-details-marker {
+  display: none;
+}
+.faq-item summary:hover {
+  color: var(--tone);
+}
+/* le « + » qui tourne en « × » */
+.faq-item summary i {
+  position: relative;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  transition: transform 0.35s cubic-bezier(0.65, 0, 0.2, 1);
+}
+.faq-item summary i::before,
+.faq-item summary i::after {
+  content: '';
+  position: absolute;
+  inset: 6px 0 auto;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--tone);
+}
+.faq-item summary i::after {
+  transform: rotate(90deg);
+}
+.faq-item[open] summary i {
+  transform: rotate(45deg);
+}
+.faq-item p {
+  padding: 0 0 20px;
+  max-width: 68ch;
+  color: var(--text);
+}
+.faq-item[open] p {
+  animation: home-fade-up 0.4s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+@media (max-width: 820px) {
+  .faq-group {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+  .faq-group-title {
+    padding-top: 0;
+  }
+}
+@media (max-width: 640px) {
+  /* onglets sur une seconde ligne : logo, wallet et menu sur la première */
+  .topbar {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+  .topbar-left {
+    display: contents;
+  }
+  .topbar-left .nav-pills {
+    order: 3;
+    flex-basis: 100%;
+  }
+  .topbar-right {
+    gap: 8px;
+    margin-left: auto;
+  }
+  .btn-wallet,
+  .btn-wallet.connected {
+    font-size: 13px;
+  }
+  .topbar-left .nav-pills {
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .nav-pill {
+    white-space: nowrap;
+  }
+  /* barre du haut sur deux lignes dans les espaces : on descend le contenu d'autant */
+  .vault-page,
+  .page .risk-page {
+    padding-top: 122px;
+  }
+  .positions,
+  .space-page {
+    padding-top: 140px;
+  }
+  .home {
+    grid-template-rows: 1fr auto auto auto;
+  }
+  .home-sides {
+    grid-row: 4;
+  }
+  .menu-panel {
+    width: min(260px, calc(100vw - 2 * var(--gutter)));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .menu-btn span,
+  .menu-panel,
+  .faq-item summary i {
+    transition: none;
+  }
+  .menu.open .menu-item,
+  .faq-item[open] p {
+    animation: none;
   }
 }

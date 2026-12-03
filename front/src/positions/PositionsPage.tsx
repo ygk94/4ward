@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Hugo Thomas, Clément Darmon, Lancelot Watelle. All rights reserved. See LICENSE.
-// [FRONT — Hugo] Mes positions : protections (en cours / à régler / fermées) et position LP.
+// [FRONT — Hugo] Mes positions, coupées entre les deux espaces : `hedges` = les protections (en cours / à régler /
+// fermées) dans « Get protected », `lp` = la position de fournisseur de liquidité dans « Invest ».
 import { useCallback, useEffect, useState } from 'react'
 import { explainError, fmtRate, fmtUsdc, pool, read, readHedges, PRICE_DECIMALS, type Hedge } from '../shared/contract'
 import {
@@ -36,7 +37,7 @@ function statusOf(h: Hedge, now: number): Status {
 
 const STATUS_LABEL: Record<Status, string> = { open: 'Open', due: 'Due · settle now', closed: 'Closed' }
 
-export function PositionsPage() {
+export function PositionsPage({ view }: { view: 'hedges' | 'lp' }) {
   const { address } = useWallet()
   const [hedges, setHedges] = useState<{ id: bigint; hedge: Hedge }[] | null>(null)
   const [lp, setLp] = useState<Mine | null>(null)
@@ -72,12 +73,16 @@ export function PositionsPage() {
   if (!address) {
     return (
       <div className="positions empty-state">
-        <h1 className="display small-display">My positions</h1>
-        <p className="lede">Connect your wallet to see your hedges and your liquidity provider position.</p>
+        <h1 className="display small-display">{view === 'hedges' ? 'My hedges' : 'My position'}</h1>
+        <p className="lede">
+          {view === 'hedges' ? 'Connect your wallet to see your hedges.' : 'Connect your wallet to see your liquidity provider position.'}
+        </p>
         <WalletButton />
       </div>
     )
   }
+
+  if (view === 'lp') return <LpPosition lp={lp} error={error} />
 
   const rows = (hedges ?? []).filter(({ hedge }) => {
     const s = statusOf(hedge, now)
@@ -87,7 +92,7 @@ export function PositionsPage() {
   return (
     <div className="positions">
       <header className="positions-head">
-        <h1 className="display small-display">My positions</h1>
+        <h1 className="display small-display">My hedges</h1>
         <div className="seg">
           {(['all', 'open', 'closed'] as const).map((f) => (
             <button key={f} className={filter === f ? 'on' : ''} onClick={() => setFilter(f)}>
@@ -97,7 +102,37 @@ export function PositionsPage() {
         </div>
       </header>
 
-      {lp && (lp.dynamic.shares > 0n || (lp.safe?.balance ?? 0n) > 0n) && (
+      {error && <p className="tx tx-err">{error}</p>}
+      {hedges === null && <p className="muted">Loading positions…</p>}
+      {hedges !== null && rows.length === 0 && (
+        <div className="pos-empty">
+          <p className="muted">No {filter === 'closed' ? 'closed ' : filter === 'open' ? 'open ' : ''}hedges yet.</p>
+          <button className="btn btn-primary" onClick={() => go('/protect/hedge')}>
+            Hedge an invoice →
+          </button>
+        </div>
+      )}
+
+      <div className="pos-list">
+        {rows.map(({ id, hedge }) => (
+          <HedgeRow key={String(id)} id={id} hedge={hedge} status={statusOf(hedge, now)} now={now} onSettled={load} />
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/** Vue « My position » de l'espace Invest : la position de fournisseur de liquidité (Safe + Dynamic). */
+function LpPosition({ lp, error }: { lp: Mine | null; error: string | null }) {
+  const has = lp && (lp.dynamic.shares > 0n || (lp.safe?.balance ?? 0n) > 0n)
+  return (
+    <div className="positions">
+      <header className="positions-head">
+        <h1 className="display small-display">My position</h1>
+      </header>
+      {error && <p className="tx tx-err">{error}</p>}
+      {!lp && !error && <p className="muted">Loading position…</p>}
+      {lp && has && (
         <article className="pos-card lp-card">
           <span className="status status-open">Liquidity provider</span>
           <div className="pos-main">
@@ -109,28 +144,20 @@ export function PositionsPage() {
             )}
             {(lp.safe?.balance ?? 0n) > 0n && <p className="muted small">Safe: {fmtUsdc(lp.safe?.balance ?? 0n, 2)} USDC</p>}
           </div>
-          <button className="btn btn-ghost" onClick={() => go('/vault')}>
+          <button className="btn btn-ghost" onClick={() => go('/invest')}>
             Manage →
           </button>
         </article>
       )}
 
-      {error && <p className="tx tx-err">{error}</p>}
-      {hedges === null && <p className="muted">Loading positions…</p>}
-      {hedges !== null && rows.length === 0 && (
+      {lp && !has && (
         <div className="pos-empty">
-          <p className="muted">No {filter === 'closed' ? 'closed ' : filter === 'open' ? 'open ' : ''}hedges yet.</p>
-          <button className="btn btn-primary" onClick={() => go('/vault')}>
-            Hedge an invoice →
+          <p className="muted">No USDC supplied yet.</p>
+          <button className="btn btn-primary" onClick={() => go('/invest')}>
+            Supply USDC →
           </button>
         </div>
       )}
-
-      <div className="pos-list">
-        {rows.map(({ id, hedge }) => (
-          <HedgeRow key={String(id)} id={id} hedge={hedge} status={statusOf(hedge, now)} now={now} onSettled={load} />
-        ))}
-      </div>
     </div>
   )
 }

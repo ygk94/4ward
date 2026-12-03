@@ -1,27 +1,35 @@
 // Copyright (c) 2026 Hugo Thomas, Clément Darmon, Lancelot Watelle. All rights reserved. See LICENSE.
 // [FRONT — Hugo] Mise en page générale et navigation entre les écrans.
+// Accueil (choix du côté), deux espaces (Get protected / Invest) avec leurs onglets, FAQ et About.
 import { useEffect, useRef } from 'react'
+import { FaqPage } from './faq/FaqPage'
 import { About } from './home/About'
 import { Home } from './home/Home'
 import { PositionsPage } from './positions/PositionsPage'
+import { ProtectHome } from './protect/ProtectHome'
 import { RiskPage } from './risk/RiskPage'
-import { useRoute } from './shared/router'
+import { SPACES, spaceOf, useRoute, type Route } from './shared/router'
 import { TopBar } from './shared/TopBar'
 import { VaultPage } from './vault/VaultPage'
 import { Background } from './visual/Background'
 import { slide } from './visual/burst'
 
-/** Ordre du menu : sert à donner un sens au glissement entre onglets. */
-const ORDER = ['/vault', '/positions', '/risk']
+/** Rang d'une page dans les onglets de son espace : donne le sens du glissement ; -1 hors espace ou d'un espace à l'autre. */
+function rank(route: Route) {
+  const space = spaceOf(route)
+  return space ? SPACES[space].tabs.findIndex((t) => t.route === route) : -1
+}
 
 function App() {
   const route = useRoute()
   const prevRoute = useRef(route)
   const dir = useRef(0)
-  if (prevRoute.current !== route) {
-    const [a, b] = [ORDER.indexOf(prevRoute.current), ORDER.indexOf(route)]
+  const prev = prevRoute.current
+  if (prev !== route) {
+    const sameSpace = spaceOf(prev) !== null && spaceOf(prev) === spaceOf(route)
+    const [a, b] = [rank(prev), rank(route)]
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    dir.current = a < 0 || b < 0 || reduced ? 0 : Math.sign(b - a)
+    dir.current = !sameSpace || a < 0 || b < 0 || reduced ? 0 : Math.sign(b - a)
     prevRoute.current = route
     slide.dir = dir.current
     slide.start = performance.now()
@@ -29,16 +37,21 @@ function App() {
   useEffect(() => {
     window.scrollTo(0, 0)
   }, [route])
+  const page = route.slice(1).replace('/', '-') || 'home'
   return (
     <>
-      <Background dim={route !== '/'} rebuild={route === '/risk'} />
+      <Background dim={route !== '/'} rebuild={route === '/invest/risk'} />
       <TopBar />
-      <main className={`page page-${route.slice(1) || 'home'} ${dir.current > 0 ? 'slide-fwd' : dir.current < 0 ? 'slide-back' : ''}`} key={route}>
+      <main className={`page page-${page} ${dir.current > 0 ? 'slide-fwd' : dir.current < 0 ? 'slide-back' : ''}`} key={route}>
         {route === '/' && <Home />}
         {route === '/about' && <About />}
-        {route === '/vault' && <VaultPage />}
-        {route === '/positions' && <PositionsPage />}
-        {route === '/risk' && <RiskPage />}
+        {route === '/faq' && <FaqPage />}
+        {route === '/protect' && <ProtectHome />}
+        {route === '/protect/hedge' && <VaultPage role="sme" />}
+        {route === '/protect/hedges' && <PositionsPage view="hedges" />}
+        {route === '/invest' && <VaultPage role="lp" />}
+        {route === '/invest/risk' && <RiskPage />}
+        {route === '/invest/position' && <PositionsPage view="lp" />}
       </main>
     </>
   )
