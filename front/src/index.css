@@ -2782,7 +2782,8 @@ body.home-scrolled .bg-vault {
   color: var(--blue);
 }
 .bt-table td.pos {
-  color: #15803d;
+  color: var(--ink);
+  font-weight: 600;
 }
 .bt-table td.neg {
   color: var(--muted);
@@ -2806,4 +2807,52 @@ body.home-scrolled .bg-vault {
 }
 .nowrap {
   white-space: nowrap;
+}
+
+/* Backtest : lisibilité. Le vault de fond (graphique en points) s'efface presque sur cette page, et tout le contenu
+   repose sur des surfaces pleines : plus aucun point ne passe sous les chiffres. */
+body:has(.backtest) .bg-vault {
+  opacity: 0.12;
+}
+.bt-form,
+.bt-tile,
+.bt-chart-card {
+  background: var(--bg-2);
+  backdrop-filter: none;
+}
+.bt-totals,
+.bt-table-wrap,
+.bt-foot {
+  padding: 14px 18px;
+  border-radius: var(--radius);
+  background: var(--bg-2);
+  border: 1px solid var(--line-2);
+}
+.bt-table-wrap {
+  padding-top: 14px;
+}
+.bt-table th {
+  background: var(--bg-2);
+}
+.bt-legend {
+  font-size: 14px;
+  gap: 20px;
+}
+.bt-legend i,
+.bt-total i,
+.bt-tip i {
+  width: 12px;
+  height: 12px;
+}
+.bt-axis {
+  font-size: 12px;
+  fill: #5f6473;
+}
+.bt-end {
+  font-size: 13px;
+}
+.bt-chart-note,
+.bt-foot p,
+.bt-tile .muted {
+  color: #5f6473;
 }

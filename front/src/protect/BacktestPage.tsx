@@ -2,7 +2,7 @@
 // [FRONT] Espace « Get protected », onglet Backtest : l'entreprise saisit ses paiements en devise (un seul, récurrents
 // ou une liste collée depuis un tableur) et voit ce qu'ils lui auraient coûté par sa banque, par Stellar seul et par
 // 4ward, sur les vrais cours historiques. Calcul : ./backtest.ts. Couleurs des séries validées (dataviz) :
-// banque #c2410c, Stellar #6a58f0, 4ward #2f6bff, sur fond crème.
+// banque #c2410c, Stellar #15803d, 4ward #2f6bff, sur fond crème.
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { go } from '../shared/router'
 import {
@@ -28,7 +28,7 @@ type View = 'cumulative' | 'surprise'
 
 const SERIES = [
   { key: 'bank', label: 'Bank', color: '#c2410c' },
-  { key: 'stellar', label: 'Stellar only', color: '#6a58f0' },
+  { key: 'stellar', label: 'Stellar only', color: '#15803d' },
   { key: 'ours', label: '4ward', color: '#2f6bff' },
 ] as const
 type SeriesKey = (typeof SERIES)[number]['key']
@@ -514,7 +514,7 @@ function Chart({ rows, view }: { rows: Row[]; view: View }) {
             d={vals[s.key].map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('')}
             fill="none"
             stroke={s.color}
-            strokeWidth={2}
+            strokeWidth={s.key === 'ours' ? 3 : 1.75}
             strokeLinejoin="round"
             strokeLinecap="round"
           />
