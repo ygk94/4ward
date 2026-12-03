@@ -91,7 +91,8 @@ export function SideCards({ className }: { className?: string }) {
   return (
     <div className={`sides-grid ${className ?? ''}`}>
       <SideCard side={SIDES[0]} />
-      <span className="sides-or" aria-hidden>
+      {/* apparaît avec les cases (sinon il flotte seul au rechargement) */}
+      <span className="sides-or reveal" aria-hidden>
         or
       </span>
       <SideCard side={SIDES[1]} />

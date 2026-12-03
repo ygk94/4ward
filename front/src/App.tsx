@@ -1,14 +1,12 @@
 // Copyright (c) 2026 Hugo Thomas, Clément Darmon, Lancelot Watelle. All rights reserved. See LICENSE.
 // [FRONT — Hugo] Mise en page générale et navigation entre les écrans.
-// Accueil (choix du côté), deux espaces (Get protected / Invest) avec leurs onglets, FAQ et About.
+// Accueil (choix du côté, présentation, FAQ), deux espaces (Get protected / Invest) avec leurs onglets.
 import { useEffect, useRef } from 'react'
-import { FaqPage } from './faq/FaqPage'
-import { About } from './home/About'
 import { Home } from './home/Home'
 import { PositionsPage } from './positions/PositionsPage'
 import { ProtectHome } from './protect/ProtectHome'
 import { RiskPage } from './risk/RiskPage'
-import { SPACES, spaceOf, useRoute, type Route } from './shared/router'
+import { isHome, SPACES, spaceOf, useRoute, type Route } from './shared/router'
 import { TopBar } from './shared/TopBar'
 import { VaultPage } from './vault/VaultPage'
 import { Background } from './visual/Background'
@@ -34,18 +32,17 @@ function App() {
     slide.dir = dir.current
     slide.start = performance.now()
   }
+  // l'accueil sert /, /about et /faq : une seule page (pas de remontage), qui gère elle-même son défilement
+  const page = isHome(route) ? 'home' : route.slice(1).replace('/', '-')
   useEffect(() => {
-    window.scrollTo(0, 0)
-  }, [route])
-  const page = route.slice(1).replace('/', '-') || 'home'
+    if (page !== 'home') window.scrollTo(0, 0)
+  }, [page])
   return (
     <>
-      <Background dim={route !== '/'} rebuild={route === '/invest/risk'} />
+      <Background dim={!isHome(route)} rebuild={route === '/invest/risk'} />
       <TopBar />
-      <main className={`page page-${page} ${dir.current > 0 ? 'slide-fwd' : dir.current < 0 ? 'slide-back' : ''}`} key={route}>
-        {route === '/' && <Home />}
-        {route === '/about' && <About />}
-        {route === '/faq' && <FaqPage />}
+      <main className={`page page-${page} ${dir.current > 0 ? 'slide-fwd' : dir.current < 0 ? 'slide-back' : ''}`} key={page}>
+        {isHome(route) && <Home route={route} />}
         {route === '/protect' && <ProtectHome />}
         {route === '/protect/hedge' && <VaultPage role="sme" />}
         {route === '/protect/hedges' && <PositionsPage view="hedges" />}

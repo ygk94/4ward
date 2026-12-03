@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Hugo Thomas, Clément Darmon, Lancelot Watelle. All rights reserved. See LICENSE.
 // [FRONT — Hugo] Routage par hash : pas de config serveur pour le déploiement statique.
 // Deux espaces séparés : « Get protected » (/protect/…) pour les entreprises, « Invest » (/invest/…) pour les
-// fournisseurs de liquidité. L'accueil (/) ne propose que le choix du côté ; About et FAQ sont dans le menu.
+// fournisseurs de liquidité. L'accueil (/) est une longue page : le choix du côté, puis la présentation, la FAQ et le
+// pied de page ; /about et /faq affichent cet accueil, défilé jusqu'à la section (ancres du menu).
 import { useSyncExternalStore } from 'react'
 
 export type Route =
@@ -22,6 +23,12 @@ const LEGACY: Record<string, Route> = {
   '/vault': '/invest',
   '/positions': '/protect/hedges',
   '/risk': '/invest/risk',
+}
+
+/** Adresses servies par l'accueil (même page, sections différentes). */
+export type HomeSection = 'about' | 'faq'
+export function isHome(route: Route) {
+  return route === '/' || route === '/about' || route === '/faq'
 }
 
 export type Space = 'protect' | 'invest'
@@ -71,4 +78,11 @@ export function useRoute(): Route {
 export function go(route: Route) {
   window.location.hash = route
   window.scrollTo(0, 0)
+}
+
+/** Va à une section de l'accueil. Si on y est déjà (même adresse), pas de hashchange : on prévient l'accueil directement. */
+export function goSection(section: HomeSection) {
+  const route: Route = `/${section}`
+  if (current() === route) window.dispatchEvent(new CustomEvent<HomeSection>('home-section', { detail: section }))
+  else window.location.hash = route
 }

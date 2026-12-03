@@ -2,7 +2,7 @@
 // [FRONT] Espace « Get protected », premier onglet : ce que l'entreprise obtient et comment se passe une couverture,
 // avec l'accès direct à la page de trade et aux couvertures déjà ouvertes.
 import { HowSteps, SmeCards } from '../home/pitch'
-import { go } from '../shared/router'
+import { go, goSection } from '../shared/router'
 import { useReveal } from '../shared/useReveal'
 import { FxLock } from '../visual/FxLock'
 
@@ -43,7 +43,7 @@ export function ProtectHome() {
           <button className="btn btn-primary btn-enter" onClick={() => go('/protect/hedge')}>
             Hedge an invoice <span aria-hidden>→</span>
           </button>
-          <button className="link" onClick={() => go('/faq')}>
+          <button className="link" onClick={() => goSection('faq')}>
             Questions? Read the FAQ →
           </button>
         </div>

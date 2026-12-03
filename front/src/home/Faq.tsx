@@ -1,8 +1,7 @@
 // Copyright (c) 2026 Hugo Thomas, Clément Darmon, Lancelot Watelle. All rights reserved. See LICENSE.
-// [FRONT] FAQ : questions courantes, rangées par public (entreprises, investisseurs, général), en accordéon natif
+// [FRONT] FAQ, section de l'accueil (sous la présentation) : questions courantes, rangées par public (entreprises, investisseurs, général), en accordéon natif
 // (<details>), donc accessibles au clavier sans code. Réponses tirées du README (mécanique, coûts, risques connus).
 import { TRADABLE } from '../shared/config'
-import { go } from '../shared/router'
 import { useReveal } from '../shared/useReveal'
 
 type QA = { q: string; a: string }
@@ -68,13 +67,13 @@ const GROUPS: { tone: 'sme' | 'lp' | 'all'; title: string; items: QA[] }[] = [
   },
 ]
 
-export function FaqPage() {
+export function Faq() {
   const root = useReveal()
   return (
-    <div className="space-page faq" ref={root}>
-      <section className="space-hero">
+    <div className="faq" id="faq" ref={root}>
+      <section className="faq-hero">
         <p className="section-num reveal">FAQ</p>
-        <h1 className="big reveal">Questions, answered.</h1>
+        <h2 className="big reveal">Questions, answered.</h2>
       </section>
 
       {GROUPS.map((g) => (
@@ -94,17 +93,6 @@ export function FaqPage() {
         </section>
       ))}
 
-      <section className="space-block space-end">
-        <h2 className="big reveal">Which side are you on?</h2>
-        <div className="space-actions reveal">
-          <button className="btn btn-primary btn-enter" onClick={() => go('/protect')}>
-            Get protected <span aria-hidden>→</span>
-          </button>
-          <button className="btn btn-ghost btn-enter" onClick={() => go('/invest')}>
-            Start investing <span aria-hidden>→</span>
-          </button>
-        </div>
-      </section>
     </div>
   )
 }

@@ -1,12 +1,21 @@
 // Copyright (c) 2026 Hugo Thomas, Clément Darmon, Lancelot Watelle. All rights reserved. See LICENSE.
-// [FRONT — Hugo] Page d'accueil : titre, capital déposé, puis le choix du côté (se protéger / investir).
-// Le fond plein écran (Background) sert de décor. Au premier affichage, le vault se construit seul, puis le texte
-// arrive (titre ligne par ligne, TVL qui compte) et enfin les deux cases. On n'entre dans l'app qu'en choisissant
-// un côté ; About et FAQ restent dans le menu.
-import { useEffect, useState } from 'react'
+// [FRONT — Hugo] Page d'accueil, à défilement. En haut : titre, capital déposé, et le choix du côté (se protéger /
+// investir) ; on n'entre dans l'app qu'en choisissant un côté. En dessous : la présentation (About), la FAQ et le pied
+// de page. Le fond plein écran (Background) sert de décor et s'estompe dès qu'on descend.
+// Au premier affichage, le vault se construit seul, puis le texte arrive (titre ligne par ligne, TVL qui compte) et
+// enfin les deux cases. Quand elles sortent de l'écran, leurs boutons s'amarrent dans la barre du haut (homeDock).
+// /about et /faq servent cette même page, défilée jusqu'à la section.
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { fmtUsdc } from '../shared/contract'
+import { setDocked } from '../shared/homeDock'
+import { burst } from '../visual/burst'
+import type { HomeSection, Route } from '../shared/router'
 import { usePoolStats } from '../shared/usePool'
 import { useReveal } from '../shared/useReveal'
+import { useSmoothScroll } from '../shared/useSmoothScroll'
+import { About } from './About'
+import { Faq } from './Faq'
+import { Footer } from './Footer'
 import { SideCards } from './SideCards'
 
 /** Le premier affichage de l'accueil est mis en scène (le vault se construit, puis le texte arrive) ; pas les suivants. */
@@ -32,7 +41,37 @@ function useCountUp(value: bigint | undefined, animate: boolean, delayMs: number
   return shown
 }
 
-export function Home() {
+/**
+ * Les deux cases sortent par le haut → boutons dans la barre. Le vault de fond suit le défilement, comme l'ancien
+ * bouton « Enter » : il éclate sur le premier écran, puis ses arêtes rejoignent le graphique en points des autres pages,
+ * et le fond s'estompe une fois le haut quitté.
+ */
+function useHomeScrollState(root: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    const sides = root.current?.querySelector('.home-sides')
+    const io = new IntersectionObserver(([e]) => setDocked(!e.isIntersecting && e.boundingClientRect.top < 0), { threshold: 0 })
+    if (sides) io.observe(sides)
+    const clamp = (v: number) => Math.min(1, Math.max(0, v))
+    const onScroll = () => {
+      const [y, vh] = [window.scrollY, window.innerHeight]
+      burst.home = clamp(y / (vh * 0.8))
+      burst.chart = clamp((y - vh * 0.8) / (vh * 0.7))
+      document.body.classList.toggle('home-scrolled', y > vh * 0.6)
+    }
+    onScroll()
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      io.disconnect()
+      window.removeEventListener('scroll', onScroll)
+      document.body.classList.remove('home-scrolled')
+      burst.home = 0
+      burst.chart = 0
+      setDocked(false)
+    }
+  }, [root])
+}
+
+export function Home({ route }: { route: Route }) {
   const { stats, demo } = usePoolStats()
   const [first] = useState(() => !homeSeen && !reducedMotion())
   useEffect(() => {
@@ -41,30 +80,62 @@ export function Home() {
   const tvl = useCountUp(stats?.totalAssets, first, 2300, 1400)
   // les cases arrivent après le titre au premier affichage
   const root = useReveal<HTMLElement>(first ? 2500 : 0)
+  const lenis = useSmoothScroll()
+  useHomeScrollState(root)
+
+  // Défile jusqu'à la section de l'adresse (/about, /faq ; / = en haut) : d'un coup à l'ouverture, en douceur ensuite.
+  const opened = useRef(false)
+  useEffect(() => {
+    const scrollTo = (section: HomeSection | null, immediate: boolean) => {
+      const el = section ? document.getElementById(section) : null
+      const l = lenis.current
+      if (l) l.scrollTo(el ?? 0, { offset: el ? -72 : 0, immediate, duration: 1.4 })
+      else if (el) el.scrollIntoView({ behavior: immediate ? 'auto' : 'smooth' })
+      else window.scrollTo({ top: 0, behavior: immediate ? 'auto' : 'smooth' })
+    }
+    const section = route === '/about' ? 'about' : route === '/faq' ? 'faq' : null
+    const first = !opened.current
+    opened.current = true
+    // à l'ouverture, on attend que la mise en page soit posée (polices, cases)
+    const t = first ? setTimeout(() => section && scrollTo(section, true), 80) : (scrollTo(section, false), undefined)
+    // même adresse redemandée depuis le menu : pas de hashchange, l'événement suffit
+    const onSection = (e: Event) => scrollTo((e as CustomEvent<HomeSection>).detail, false)
+    window.addEventListener('home-section', onSection)
+    return () => {
+      if (t) clearTimeout(t)
+      window.removeEventListener('home-section', onSection)
+    }
+  }, [route, lenis])
 
   return (
-    <section className={`home ${first ? 'home-first' : ''}`} ref={root}>
-      <div className="home-copy">
-        <p className="eyebrow">FX hedging for SMEs · Stellar</p>
-        <h1 className="display">
-          <span className="line">
-            <span>Lock today’s rate</span>
-          </span>
-          <span className="line">
-            <span className="accent">for tomorrow’s invoice.</span>
-          </span>
-        </h1>
-      </div>
+    <div className="home-page">
+      <section className={`home ${first ? 'home-first' : ''}`} ref={root}>
+        <div className="home-copy">
+          <p className="eyebrow">FX hedging for SMEs · Stellar</p>
+          <h1 className="display">
+            <span className="line">
+              <span>Lock today’s rate</span>
+            </span>
+            <span className="line">
+              <span className="accent">for tomorrow’s invoice.</span>
+            </span>
+          </h1>
+        </div>
 
-      <div className="home-gauge">
-        <p className="eyebrow">Total value locked {demo && <span className="chip">demo</span>}</p>
-        <p className="gauge-num">
-          {stats && tvl !== undefined ? fmtUsdc(tvl) : '—'}
-          <span>USDC</span>
-        </p>
-      </div>
+        <div className="home-gauge">
+          <p className="eyebrow">Total value locked {demo && <span className="chip">demo</span>}</p>
+          <p className="gauge-num">
+            {stats && tvl !== undefined ? fmtUsdc(tvl) : '—'}
+            <span>USDC</span>
+          </p>
+        </div>
 
-      <SideCards className="home-sides" />
-    </section>
+        <SideCards className="home-sides" />
+        <p className="home-scroll-hint">Scroll to learn more ↓</p>
+      </section>
+      <About />
+      <Faq />
+      <Footer />
+    </div>
   )
 }

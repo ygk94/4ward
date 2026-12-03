@@ -2,20 +2,70 @@
 // [FRONT — Hugo] Barre du haut : logo à gauche, puis les onglets de l'espace en cours (Get protected / Invest),
 // pastille qui glisse d'un onglet à l'autre (bleue côté entreprise, violette côté investisseur).
 // À droite : le wallet, seulement dans les espaces (on ne se connecte pas sur l'accueil), et le menu trois barres,
-// qui se déplie au survol, au tap ou au clavier.
-import { useEffect, useRef, useState } from 'react'
+// qui se déplie au survol, au tap ou au clavier. Sur l'accueil, une fois les deux cases sorties de l'écran, leurs
+// boutons glissent jusque dans la barre (Dock) : depuis la FAQ, on entre dans un espace en un clic.
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { BRAND } from './config'
+import { useDocked } from './homeDock'
 import { LogoMark } from './Logo'
-import { go, SPACES, spaceOf, useRoute, type Route, type Space } from './router'
+import { go, goSection, isHome, SPACES, spaceOf, useRoute, type Route, type Space } from './router'
 import { useSlidingPill } from './useSlidingPill'
 import { shortAddress, useWallet } from './wallet'
 
-const MENU: { route: Route; label: string; hint: string; match: (r: Route) => boolean }[] = [
-  { route: '/protect', label: 'Get protected', hint: 'Lock an FX rate', match: (r) => spaceOf(r) === 'protect' },
-  { route: '/invest', label: 'Invest', hint: 'Earn on USDC', match: (r) => spaceOf(r) === 'invest' },
-  { route: '/faq', label: 'FAQ', hint: 'Questions, answered', match: (r) => r === '/faq' },
-  { route: '/about', label: 'About', hint: 'The whole story', match: (r) => r === '/about' },
+const MENU: { label: string; hint: string; open: () => void; match: (r: Route) => boolean }[] = [
+  { label: 'Get protected', hint: 'Lock an FX rate', open: () => go('/protect'), match: (r) => spaceOf(r) === 'protect' },
+  { label: 'Invest', hint: 'Earn on USDC', open: () => go('/invest'), match: (r) => spaceOf(r) === 'invest' },
+  { label: 'About', hint: 'The whole story', open: () => goSection('about'), match: (r) => r === '/about' },
+  { label: 'FAQ', hint: 'Questions, answered', open: () => goSection('faq'), match: (r) => r === '/faq' },
 ]
+
+const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+/**
+ * Boutons d'entrée amarrés dans la barre (accueil uniquement). À l'amarrage, chacun part de la position du bouton de
+ * sa case (sortie par le haut) et glisse jusqu'à sa place ; en remontant, ils s'effacent (CSS).
+ */
+function Dock({ on }: { on: boolean }) {
+  const wrap = useRef<HTMLDivElement>(null)
+  const was = useRef(on)
+  useLayoutEffect(() => {
+    if (on && !was.current && wrap.current && !reduced()) {
+      wrap.current.querySelectorAll<HTMLElement>('[data-from]').forEach((b, i) => {
+        const src = document.querySelector<HTMLElement>(`.home-sides .side-card.${b.dataset.from} .btn-primary`)
+        const to = b.getBoundingClientRect()
+        let [dx, dy, sx] = [0, -60, 1]
+        if (src) {
+          const r = src.getBoundingClientRect()
+          dx = r.left - to.left
+          dy = Math.max(r.top - to.top, -90) // la case est sortie par le haut : on part juste au-dessus de la barre
+          sx = r.width / to.width
+        }
+        b.animate(
+          [
+            { transform: `translate(${dx}px, ${dy}px) scale(${sx})`, opacity: 0, filter: 'blur(4px)' },
+            { opacity: 1, filter: 'blur(0)', offset: 0.55 },
+            { transform: 'none', opacity: 1, filter: 'blur(0)' },
+          ],
+          { duration: 820, delay: i * 90, easing: 'cubic-bezier(0.2, 0.7, 0.2, 1)', fill: 'backwards' },
+        )
+      })
+    }
+    was.current = on
+  }, [on])
+
+  return (
+    <div className={`dock ${on ? 'on' : ''}`} ref={wrap} aria-hidden={!on}>
+      <button className="dock-btn sme" data-from="sme" tabIndex={on ? 0 : -1} onClick={() => go('/protect')}>
+        <span className="dock-long">Get protected</span>
+        <span className="dock-short">Protect</span>
+      </button>
+      <button className="dock-btn lp" data-from="lp" tabIndex={on ? 0 : -1} onClick={() => go('/invest')}>
+        <span className="dock-long">Start investing</span>
+        <span className="dock-short">Invest</span>
+      </button>
+    </div>
+  )
+}
 
 /** Onglets de l'espace avec la pastille glissante (cf. useSlidingPill). */
 function SpaceTabs({ space, route }: { space: Space; route: Route }) {
@@ -78,12 +128,12 @@ function Menu({ route }: { route: Route }) {
       <nav id="site-menu" className="menu-panel" aria-hidden={!open}>
         {MENU.map((m) => (
           <button
-            key={m.route}
+            key={m.label}
             className={`menu-item ${m.match(route) ? 'active' : ''}`}
             tabIndex={open ? 0 : -1}
             onClick={() => {
               setOpen(false)
-              go(m.route)
+              m.open()
             }}
           >
             <span className="menu-label">{m.label}</span>
@@ -98,6 +148,7 @@ function Menu({ route }: { route: Route }) {
 export function TopBar() {
   const route = useRoute()
   const space = spaceOf(route)
+  const docked = useDocked()
   return (
     <header className="topbar">
       <nav className="topbar-left">
@@ -111,6 +162,7 @@ export function TopBar() {
         {space && <SpaceTabs space={space} route={route} />}
       </nav>
       <div className="topbar-right">
+        {isHome(route) && <Dock on={docked} />}
         {space && <WalletButton />}
         <Menu route={route} />
       </div>

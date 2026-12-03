@@ -1,9 +1,8 @@
 // Copyright (c) 2026 Hugo Thomas, Clément Darmon, Lancelot Watelle. All rights reserved. See LICENSE.
-// [FRONT — Hugo] Page de présentation, à défilement : ce qu'on propose aux PME et aux fournisseurs de liquidité.
-import Lenis from 'lenis'
-import { useEffect } from 'react'
+// [FRONT — Hugo] Présentation, sous le choix du côté sur l'accueil : le problème, ce qu'on propose aux PME et aux
+// fournisseurs de liquidité, le fonctionnement, le vault en direct. Le défilement doux est porté par l'accueil.
 import { fmtUsdc } from '../shared/contract'
-import { BRAND, TRADABLE } from '../shared/config'
+import { TRADABLE } from '../shared/config'
 import { usePoolStats } from '../shared/usePool'
 import { go } from '../shared/router'
 import { useReveal } from '../shared/useReveal'
@@ -12,45 +11,12 @@ import { HowSteps, SmeCards } from './pitch'
 
 const CURRENCIES = ['MXN', 'BRL', 'ARS', 'EUR', 'COP', 'CLP', 'PEN', 'PHP', 'INR', 'NGN', 'KES', 'ZAR', 'TRY', 'GBP', 'JPY']
 
-function useSmoothScroll() {
-  useEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-    const lenis = new Lenis({ lerp: 0.09 })
-    let raf = 0
-    const loop = (time: number) => {
-      lenis.raf(time)
-      raf = requestAnimationFrame(loop)
-    }
-    raf = requestAnimationFrame(loop)
-    return () => {
-      cancelAnimationFrame(raf)
-      lenis.destroy()
-    }
-  }, [])
-}
-
 export function About() {
   const root = useReveal()
-  useSmoothScroll()
   const { stats } = usePoolStats()
 
   return (
-    <div className="about" ref={root}>
-      {/* 00 — ouverture */}
-      <section className="about-hero">
-        <p className="eyebrow reveal">{BRAND} — FX hedging for SMEs</p>
-        <h1 className="mega">
-          <span className="reveal">Pay later.</span>
-          <span className="reveal indent">At today’s</span>
-          <span className="reveal indent accent">price.</span>
-        </h1>
-        <p className="lede reveal">
-          Lock the exchange rate of a future payment now, in USDC. On the due date, your supplier is paid in their own
-          currency, at the promised rate. No bank, no credit line.
-        </p>
-        <p className="scroll-hint reveal">Scroll ↓</p>
-      </section>
-
+    <div className="about" id="about" ref={root}>
       <div className="marquee" aria-hidden>
         <div className="marquee-track">
           {[...CURRENCIES, ...CURRENCIES].map((c, i) => (
@@ -137,12 +103,6 @@ export function About() {
         </button>
       </section>
 
-      <footer className="about-foot">
-        <span>{BRAND}</span>
-        <span className="muted">HackMeridian · Lisbon · 2026</span>
-        <span className="muted">Reflector · Soroban · Freighter</span>
-        <span className="muted">© 2026 Hugo Thomas, Clément Darmon, Lancelot Watelle. All rights reserved.</span>
-      </footer>
     </div>
   )
 }
