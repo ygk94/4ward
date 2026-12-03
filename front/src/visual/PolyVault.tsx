@@ -12,9 +12,7 @@
 // `rebuild` (avancement 0 → 1) : cinématique du Risk lab. Des éclats d'arête tombent du haut de l'écran et s'empilent
 // dans chaque barre de l'histogramme (positions publiées dans burst.ts), puis s'effacent devant les vraies barres.
 // Au changement d'onglet, les colonnes du graphique glissent dans le sens du menu, en retard sur la page (burst.slide).
-// Plasma (façon lampe Tesla) : quand le vault est assemblé, deux ou trois filaments jaunes partent du centre et
-// rejoignent des sommets du dodécaèdre intérieur ; ils ondulent doucement, vivent quelques secondes puis sautent
-// vers un autre sommet. Le dodécaèdre lui-même est tracé net (solide rigide, sans tremblement) pour rester propre.
+// Le dodécaèdre intérieur est tracé net (solide rigide, sans tremblement) pour rester propre.
 import { useEffect, useRef } from 'react'
 import { risk, SLIDE_MS, slide } from './burst'
 
@@ -231,27 +229,6 @@ interface Props {
   rebuild?: () => number
 }
 
-/** Filament de plasma (centre → sommet du dodécaèdre) : passes du halo au cœur, du plus large au plus fin. */
-const PLASMA_LAYERS = [
-  { color: '#ffd54a', width: 10, opacity: 0.12 },
-  { color: '#ffc21a', width: 3.2, opacity: 0.32 },
-  { color: '#f5b301', width: 1.6, opacity: 0.8 },
-  { color: '#fff6c8', width: 0.7, opacity: 1 },
-]
-/** Points par filament, nombre de filaments à la fois, durée de vie (s). */
-const PLASMA_PTS = 28
-const PLASMA_COUNT = [2, 3]
-const PLASMA_LIFE = [1.6, 3.4]
-
-interface Filament {
-  v: number
-  born: number
-  life: number
-  /** phases et fréquences propres : chaque filament ondule à sa façon */
-  ph: [number, number, number]
-  fq: [number, number]
-}
-
 /** Passes de couleur des éclats du Risk lab : gains en bleu, pertes en violet (comme les barres). */
 const SHARD_LAYERS = {
   gain: [
@@ -394,27 +371,6 @@ export function PolyVault({ className, burst, chart, rebuild }: Props) {
     }
 
     const outerPhase = outer.shape.verts.map(() => Math.random() * Math.PI * 2)
-
-    // Filaments de plasma : chacun vise un sommet du dodécaèdre que personne d'autre ne vise, pris parmi ceux du
-    // contour à l'écran (les plus loin du centre une fois projetés), comme les filaments qui touchent le verre.
-    const filaments: Filament[] = []
-    let want = PLASMA_COUNT[0]
-    let nextFil = INTRO_S + 0.6
-    const spawnFil = (t: number, spread: (i: number) => number) => {
-      const taken = new Set(filaments.map((f) => f.v))
-      const free = inner.shape.verts
-        .map((_, i) => i)
-        .filter((i) => !taken.has(i))
-        .sort((a, b) => spread(b) - spread(a))
-        .slice(0, 7)
-      filaments.push({
-        v: free[Math.floor(Math.random() * free.length)],
-        born: t,
-        life: PLASMA_LIFE[0] + Math.random() * (PLASMA_LIFE[1] - PLASMA_LIFE[0]),
-        ph: [Math.random() * 6.28, Math.random() * 6.28, Math.random() * 6.28],
-        fq: [0.8 + Math.random() * 0.7, 1.8 + Math.random() * 1.2],
-      })
-    }
 
     const start = performance.now()
     let raf = 0
@@ -609,86 +565,6 @@ export function PolyVault({ className, burst, chart, rebuild }: Props) {
             ctx.fill()
           })
         })
-
-      // Plasma : filaments du centre vers les sommets du dodécaèdre, seulement vault assemblé
-      // (pas pendant l'ouverture ni l'éclatement) et jamais en mouvement réduit.
-      const plasmaOn = !reduced && ip >= 1 && dotA > 0.6
-      if (!plasmaOn) filaments.length = 0
-      else if (filaments.length < want && t >= nextFil) {
-        spawnFil(t, (i) => {
-          const w = rotations[1](local[1][i])
-          return Math.hypot(w[0], w[1])
-        })
-        nextFil = t + 0.25 + Math.random() * 0.6
-        if (Math.random() < 0.3) want = PLASMA_COUNT[0] + Math.floor(Math.random() * (PLASMA_COUNT[1] - PLASMA_COUNT[0] + 1))
-      }
-      const [ox, oy] = project(rotations[1]([0, 0, 0]))
-      let glow = 0
-      for (let n = filaments.length - 1; n >= 0; n--) {
-        const fl = filaments[n]
-        const age = (t - fl.born) / fl.life
-        if (age >= 1) {
-          filaments.splice(n, 1)
-          continue
-        }
-        // naissance en 0,3 s, extinction douce ; léger vacillement comme un vrai plasma
-        const env =
-          clamp01((t - fl.born) / 0.3) * (1 - clamp01((age - 0.7) / 0.3)) * (0.85 + 0.15 * Math.sin(t * 23 + fl.ph[2]))
-        glow = Math.max(glow, env)
-        const w = rotations[1](local[1][fl.v])
-        const [tx, ty] = project(w)
-        const [vx, vy] = [tx - ox, ty - oy]
-        const len = Math.hypot(vx, vy) || 1
-        const [nx, ny] = [-vy / len, vx / len]
-        const depth = clamp01((w[2] + inner.radius) / (2 * inner.radius))
-        // ondulation : grande vague lente + vague plus serrée + frisson rapide de faible amplitude,
-        // nulle aux deux bouts (le filament part du centre et touche le sommet)
-        const pts: [number, number][] = []
-        for (let k = 0; k <= PLASMA_PTS; k++) {
-          const u = k / PLASMA_PTS
-          const bend = Math.sin(Math.PI * u) ** 0.9
-          const o =
-            0.13 * Math.sin(u * Math.PI * 2 * fl.fq[0] - t * 1.7 + fl.ph[0]) +
-            0.045 * Math.sin(u * Math.PI * 2 * fl.fq[1] * 2 - t * 3.1 + fl.ph[1]) +
-            0.012 * Math.sin(u * 40 - t * 19 + fl.ph[2])
-          pts.push([ox + vx * u + nx * o * bend * len, oy + vy * u + ny * o * bend * len])
-        }
-        const a = env * (0.4 + 0.6 * depth) * dotA
-        PLASMA_LAYERS.forEach((l) => {
-          ctx.globalAlpha = l.opacity * a
-          ctx.strokeStyle = l.color
-          ctx.lineWidth = l.width
-          ctx.lineJoin = 'round'
-          // courbe lissée : on passe par les milieux des segments
-          ctx.beginPath()
-          ctx.moveTo(pts[0][0], pts[0][1])
-          for (let k = 1; k < pts.length - 1; k++) {
-            const [mx, my] = [(pts[k][0] + pts[k + 1][0]) / 2, (pts[k][1] + pts[k + 1][1]) / 2]
-            ctx.quadraticCurveTo(pts[k][0], pts[k][1], mx, my)
-          }
-          ctx.lineTo(tx, ty)
-          ctx.stroke()
-        })
-        // point d'impact sur le sommet, comme sur le verre d'une lampe à plasma
-        const g = ctx.createRadialGradient(tx, ty, 0, tx, ty, 9)
-        g.addColorStop(0, 'rgba(255, 246, 200, 1)')
-        g.addColorStop(0.4, 'rgba(255, 194, 26, 0.6)')
-        g.addColorStop(1, 'rgba(255, 213, 74, 0)')
-        ctx.globalAlpha = a
-        ctx.fillStyle = g
-        ctx.fillRect(tx - 9, ty - 9, 18, 18)
-      }
-      // électrode centrale : petite boule lumineuse tant qu'un filament est allumé
-      if (glow > 0.01) {
-        const r = 14
-        const g = ctx.createRadialGradient(ox, oy, 0, ox, oy, r)
-        g.addColorStop(0, 'rgba(255, 250, 225, 1)')
-        g.addColorStop(0.35, 'rgba(255, 200, 40, 0.75)')
-        g.addColorStop(1, 'rgba(255, 213, 74, 0)')
-        ctx.globalAlpha = glow * dotA
-        ctx.fillStyle = g
-        ctx.fillRect(ox - r, oy - r, r * 2, r * 2)
-      }
 
       // Onde de choc pendant l'explosion
       const ringA = Math.sin(Math.PI * eased) * 0.55 * still

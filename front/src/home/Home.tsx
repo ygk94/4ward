@@ -1,11 +1,11 @@
 // Copyright (c) 2026 Hugo Thomas, Clément Darmon, Lancelot Watelle. All rights reserved. See LICENSE.
-// [FRONT — Hugo] Page d'accueil, à défilement. En haut : titre, capital déposé, et le choix du côté (se protéger /
-// investir) ; on n'entre dans l'app qu'en choisissant un côté. En dessous : la présentation (About), la FAQ et le pied
-// de page. Le fond plein écran (Background) sert de décor et s'estompe dès qu'on descend.
+// [FRONT — Hugo] Page d'accueil, à défilement. Écran 1 : titre et capital déposé, sur le vault entier. Écran 2 : le
+// choix du côté (se protéger / investir), en écran coupé en deux ; on n'entre dans l'app qu'en choisissant un côté.
+// En dessous : la présentation (About), la FAQ et le pied de page. Le fond plein écran (Background) sert de décor et s'estompe dès qu'on descend.
 // Au premier affichage, le vault se construit seul, puis le texte arrive (titre ligne par ligne, TVL qui compte) et
-// enfin les deux cases. Quand elles sortent de l'écran, leurs boutons s'amarrent dans la barre du haut (homeDock).
+// enfin l'invitation à défiler. Une fois le choix dépassé, ses boutons s'amarrent dans la barre du haut (homeDock).
 // /about et /faq servent cette même page, défilée jusqu'à la section.
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { fmtUsdc } from '../shared/contract'
 import { setDocked } from '../shared/homeDock'
 import { burst } from '../visual/burst'
@@ -16,7 +16,7 @@ import { useSmoothScroll } from '../shared/useSmoothScroll'
 import { About } from './About'
 import { Faq } from './Faq'
 import { Footer } from './Footer'
-import { SideCards } from './SideCards'
+import { SplitChoice } from './SplitChoice'
 
 /** Le premier affichage de l'accueil est mis en scène (le vault se construit, puis le texte arrive) ; pas les suivants. */
 let homeSeen = false
@@ -42,33 +42,33 @@ function useCountUp(value: bigint | undefined, animate: boolean, delayMs: number
 }
 
 /**
- * Les deux cases sortent par le haut → boutons dans la barre. Le vault de fond suit le défilement, comme l'ancien
+ * Choix dépassé → boutons dans la barre. Le vault de fond suit le défilement, comme l'ancien
  * bouton « Enter » : il éclate sur le premier écran, puis ses arêtes rejoignent le graphique en points des autres pages,
  * et le fond s'estompe une fois le haut quitté.
  */
-function useHomeScrollState(root: RefObject<HTMLElement | null>) {
+function useHomeScrollState() {
   useEffect(() => {
-    const sides = root.current?.querySelector('.home-sides')
-    const io = new IntersectionObserver(([e]) => setDocked(!e.isIntersecting && e.boundingClientRect.top < 0), { threshold: 0 })
-    if (sides) io.observe(sides)
     const clamp = (v: number) => Math.min(1, Math.max(0, v))
     const onScroll = () => {
       const [y, vh] = [window.scrollY, window.innerHeight]
-      burst.home = clamp(y / (vh * 0.8))
-      burst.chart = clamp((y - vh * 0.8) / (vh * 0.7))
+      // écran 1 : vault entier ; il éclate pendant qu'arrive le choix, puis devient le graphique en points
+      burst.home = clamp((y - vh * 0.3) / (vh * 0.9))
+      burst.chart = clamp((y - vh * 1.5) / (vh * 0.7))
       document.body.classList.toggle('home-scrolled', y > vh * 0.6)
+      // le choix est dépassé quand ses deux boutons sont passés sous la barre du haut
+      const btns = document.querySelectorAll('.split-btn')
+      setDocked(btns.length > 0 && [...btns].every((b) => b.getBoundingClientRect().bottom < 72))
     }
     onScroll()
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => {
-      io.disconnect()
       window.removeEventListener('scroll', onScroll)
       document.body.classList.remove('home-scrolled')
       burst.home = 0
       burst.chart = 0
       setDocked(false)
     }
-  }, [root])
+  }, [])
 }
 
 export function Home({ route }: { route: Route }) {
@@ -81,7 +81,7 @@ export function Home({ route }: { route: Route }) {
   // les cases arrivent après le titre au premier affichage
   const root = useReveal<HTMLElement>(first ? 2500 : 0)
   const lenis = useSmoothScroll()
-  useHomeScrollState(root)
+  useHomeScrollState()
 
   // Défile jusqu'à la section de l'adresse (/about, /faq ; / = en haut) : d'un coup à l'ouverture, en douceur ensuite.
   const opened = useRef(false)
@@ -130,9 +130,9 @@ export function Home({ route }: { route: Route }) {
           </p>
         </div>
 
-        <SideCards className="home-sides" />
-        <p className="home-scroll-hint">Scroll to learn more ↓</p>
+        <p className="home-scroll-hint">Scroll to choose your side ↓</p>
       </section>
+      <SplitChoice />
       <About />
       <Faq />
       <Footer />

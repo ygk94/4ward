@@ -22,8 +22,8 @@ const MENU: { label: string; hint: string; open: () => void; match: (r: Route) =
 const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
 /**
- * Boutons d'entrée amarrés dans la barre (accueil uniquement). À l'amarrage, chacun part de la position du bouton de
- * sa case (sortie par le haut) et glisse jusqu'à sa place ; en remontant, ils s'effacent (CSS).
+ * Boutons d'entrée amarrés dans la barre (accueil uniquement). À l'amarrage, chacun part de la position de son bouton
+ * dans l'écran du choix (sorti par le haut) et glisse jusqu'à sa place ; en remontant, ils s'effacent (CSS).
  */
 function Dock({ on }: { on: boolean }) {
   const wrap = useRef<HTMLDivElement>(null)
@@ -31,13 +31,13 @@ function Dock({ on }: { on: boolean }) {
   useLayoutEffect(() => {
     if (on && !was.current && wrap.current && !reduced()) {
       wrap.current.querySelectorAll<HTMLElement>('[data-from]').forEach((b, i) => {
-        const src = document.querySelector<HTMLElement>(`.home-sides .side-card.${b.dataset.from} .btn-primary`)
+        const src = document.querySelector<HTMLElement>(`.split-half.${b.dataset.from} .split-btn`)
         const to = b.getBoundingClientRect()
         let [dx, dy, sx] = [0, -60, 1]
         if (src) {
           const r = src.getBoundingClientRect()
           dx = r.left - to.left
-          dy = Math.max(r.top - to.top, -90) // la case est sortie par le haut : on part juste au-dessus de la barre
+          dy = Math.max(r.top - to.top, -90) // le bouton est sorti par le haut : on part juste au-dessus de la barre
           sx = r.width / to.width
         }
         b.animate(
