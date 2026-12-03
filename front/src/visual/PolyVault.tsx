@@ -12,6 +12,8 @@
 // `rebuild` (avancement 0 → 1) : cinématique du Risk lab. Des éclats d'arête tombent du haut de l'écran et s'empilent
 // dans chaque barre de l'histogramme (positions publiées dans burst.ts), puis s'effacent devant les vraies barres.
 // Au changement d'onglet, les colonnes du graphique glissent dans le sens du menu, en retard sur la page (burst.slide).
+// Arcs : de temps en temps, quand le vault est assemblé, un arc jaune crépite entre deux sommets du dodécaèdre
+// intérieur ; tracé brisé qui se redessine en scintillant, parfois une fourche, puis s'éteint dans la traînée d'encre.
 import { useEffect, useRef } from 'react'
 import { risk, SLIDE_MS, slide } from './burst'
 
@@ -228,6 +230,30 @@ interface Props {
   rebuild?: () => number
 }
 
+/** Arc électrique entre deux sommets du dodécaèdre : passes du halo au cœur, du plus large au plus fin. */
+const ARC_LAYERS = [
+  { color: '#ffd54a', width: 8, opacity: 0.24 },
+  { color: '#f5b301', width: 2.4, opacity: 0.85 },
+  { color: '#fff3b0', width: 0.9, opacity: 1 },
+]
+/** Segments d'un arc, durée de vie (s), et attente moyenne entre deux salves (s). */
+const ARC_SEGS = 12
+const ARC_LIFE = [0.28, 0.55]
+const ARC_EVERY = 2.2
+
+interface Arc {
+  i: number
+  j: number
+  born: number
+  life: number
+  /** décalages perpendiculaires (fraction de la longueur), retirés à chaque crépitement */
+  off: Float32Array
+  /** fourche : point de départ (indice de segment) et direction, ou -1 */
+  fork: number
+  forkOff: Float32Array
+  next: number
+}
+
 /** Passes de couleur des éclats du Risk lab : gains en bleu, pertes en violet (comme les barres). */
 const SHARD_LAYERS = {
   gain: [
@@ -370,6 +396,38 @@ export function PolyVault({ className, burst, chart, rebuild }: Props) {
 
     const outerPhase = outer.shape.verts.map(() => Math.random() * Math.PI * 2)
     const innerPhase = inner.shape.verts.map(() => Math.random() * Math.PI * 2)
+
+    // Arcs entre sommets du dodécaèdre : paires assez éloignées (pas deux sommets d'une même arête).
+    const iv = inner.shape.verts
+    const arcPairs: [number, number][] = []
+    for (let a = 0; a < iv.length; a++)
+      for (let b = a + 1; b < iv.length; b++) {
+        const d = Math.hypot(iv[a][0] - iv[b][0], iv[a][1] - iv[b][1], iv[a][2] - iv[b][2])
+        if (d > 0.95 && d < 1.75) arcPairs.push([a, b])
+      }
+    const arcs: Arc[] = []
+    const crackle = (arc: Arc, t: number) => {
+      for (let k = 0; k < arc.off.length; k++) arc.off[k] = (Math.random() - 0.5) * 0.32
+      for (let k = 0; k < arc.forkOff.length; k++) arc.forkOff[k] = (Math.random() - 0.5) * 0.5
+      arc.next = t + 0.04 + Math.random() * 0.05
+    }
+    const spawnArc = (t: number) => {
+      const [i, j] = arcPairs[Math.floor(Math.random() * arcPairs.length)]
+      const arc: Arc = {
+        i,
+        j,
+        born: t,
+        life: ARC_LIFE[0] + Math.random() * (ARC_LIFE[1] - ARC_LIFE[0]),
+        off: new Float32Array(ARC_SEGS + 1),
+        fork: Math.random() < 0.45 ? 3 + Math.floor(Math.random() * (ARC_SEGS - 6)) : -1,
+        forkOff: new Float32Array(5),
+        next: 0,
+      }
+      crackle(arc, t)
+      arcs.push(arc)
+    }
+    let nextArc = INTRO_S + 1.2
+
     const start = performance.now()
     let raf = 0
     // Au lancement sur l'accueil, le vault se construit (ouverture) ; ailleurs il arrive en morceaux comme avant.
@@ -561,6 +619,67 @@ export function PolyVault({ className, burst, chart, rebuild }: Props) {
             ctx.fill()
           })
         })
+
+      // Arcs jaunes entre sommets du dodécaèdre, seulement vault assemblé (pas pendant l'ouverture ni l'éclatement).
+      const arcOn = !reduced && ip >= 1 && dotA > 0.6
+      if (arcOn && t >= nextArc) {
+        spawnArc(t)
+        // parfois une salve de deux ou trois arcs rapprochés, sinon une attente aléatoire
+        nextArc = t + (Math.random() < 0.3 ? 0.08 + Math.random() * 0.15 : ARC_EVERY * (0.4 + Math.random() * 1.2))
+      }
+      for (let n = arcs.length - 1; n >= 0; n--) {
+        const arc = arcs[n]
+        const age = (t - arc.born) / arc.life
+        if (age >= 1 || !arcOn) {
+          arcs.splice(n, 1)
+          continue
+        }
+        if (t >= arc.next) crackle(arc, t)
+        // les deux sommets dans la scène (ils tournent et respirent avec le dodécaèdre)
+        const wa = rotations[1](local[1][arc.i])
+        const wb = rotations[1](local[1][arc.j])
+        const [ax, ay] = project(wa)
+        const [bx, by] = project(wb)
+        const [vx, vy] = [bx - ax, by - ay]
+        const len = Math.hypot(vx, vy) || 1
+        const [nx, ny] = [-vy / len, vx / len] // perpendiculaire à la corde
+        const depth = clamp01(((wa[2] + wb[2]) / 2 + inner.radius) / (2 * inner.radius))
+        // apparition sèche, scintillement, extinction
+        const env = Math.min(1, age / 0.08) * (1 - clamp01((age - 0.55) / 0.45)) * (0.6 + 0.4 * Math.random())
+        const pts: [number, number][] = []
+        for (let k = 0; k <= ARC_SEGS; k++) {
+          const u = k / ARC_SEGS
+          const o = arc.off[k] * Math.sin(Math.PI * u) * len // nul aux extrémités : l'arc part et arrive sur les sommets
+          pts.push([ax + vx * u + nx * o, ay + vy * u + ny * o])
+        }
+        ARC_LAYERS.forEach((l) => {
+          ctx.globalAlpha = l.opacity * env * (0.45 + 0.55 * depth) * dotA
+          ctx.strokeStyle = l.color
+          ctx.lineWidth = l.width
+          ctx.lineJoin = 'round'
+          ctx.beginPath()
+          pts.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)))
+          if (arc.fork >= 0) {
+            // fourche : une branche courte qui part de l'arc et s'éteint dans le vide
+            const [fx, fy] = pts[arc.fork]
+            ctx.moveTo(fx, fy)
+            arc.forkOff.forEach((v, k) => {
+              const u = (k + 1) / arc.forkOff.length
+              const reach = len * 0.22 * u
+              ctx.lineTo(fx + (vx / len) * reach + nx * (v * len * 0.12 + reach * 0.5), fy + (vy / len) * reach + ny * (v * len * 0.12 + reach * 0.5))
+            })
+          }
+          ctx.stroke()
+        })
+        // éclair aux deux sommets touchés
+        ctx.fillStyle = '#ffd54a'
+        for (const [x, y] of [pts[0], pts[ARC_SEGS]]) {
+          ctx.globalAlpha = 0.5 * env * dotA
+          ctx.beginPath()
+          ctx.arc(x, y, 3.2, 0, Math.PI * 2)
+          ctx.fill()
+        }
+      }
 
       // Onde de choc pendant l'explosion
       const ringA = Math.sin(Math.PI * eased) * 0.55 * still
