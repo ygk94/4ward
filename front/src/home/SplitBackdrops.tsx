@@ -50,6 +50,33 @@ const SIZE = { start: 0.5, step: 0.22, max: 1.8 }
 const ORBIT = ['EUR', 'BRL', 'MXN', 'USD', 'ARS']
 type P3 = [number, number, number]
 const toVec = ([lat, lon]: [number, number]): P3 => [Math.cos(lat * RAD) * Math.sin(lon * RAD), Math.sin(lat * RAD), Math.cos(lat * RAD) * Math.cos(lon * RAD)]
+/** Globe en points : lignes de la grille, et nuances d'opacité (selon la profondeur) pour remplir les points par paquets. */
+const GLOBE_ROWS = 48
+const SHADES = 16
+const GLOBE_TILT = 6 * RAD
+/**
+ * Points de la grille qui tombent sur le disque du globe, une fois pour toutes : position (rayon 1), latitude et
+ * longitude avant la rotation du globe (degrés), nuance de profondeur. Le globe tourne autour de son axe : à l'image,
+ * la longitude vaut theta + rotation ; la latitude ne change pas.
+ */
+function globeGrid() {
+  const [x, y, lat, theta, shade]: number[][] = [[], [], [], [], []]
+  const [cp, sp] = [Math.cos(GLOBE_TILT), Math.sin(GLOBE_TILT)]
+  for (let r = 0; r < GLOBE_ROWS; r++)
+    for (let c = 0; c < GLOBE_ROWS; c++) {
+      const px = ((c + 0.5) / GLOBE_ROWS) * 2 - 1
+      const py = 1 - ((r + 0.5) / GLOBE_ROWS) * 2
+      const rho = Math.hypot(px, py)
+      if (rho > 1) continue
+      const z = Math.sqrt(1 - rho * rho)
+      x.push(px)
+      y.push(py)
+      lat.push(Math.asin(Math.max(-1, Math.min(1, py * cp + z * sp))) / RAD)
+      theta.push(Math.atan2(px, -py * sp + z * cp) / RAD)
+      shade.push(Math.min(SHADES - 1, Math.floor(z * SHADES)))
+    }
+  return { x, y, lat, theta, shade }
+}
 interface Hedge {
   cur: string
   t0: number
@@ -84,7 +111,9 @@ export function SplitBackdrop({ kind }: { kind: Kind }) {
     let series = walk(N * 2, 0.3)
     let cycle = -1
 
-    // --- pool : orbite, couvertures, taille du pool ---
+    // --- pool : globe, orbite, couvertures, taille du pool ---
+    const globe = globeGrid()
+    const buckets: number[][] = Array.from({ length: 3 * SHADES }, () => [])
     const orbit = ORBIT.map((code, i) => ({ code, a: (i / ORBIT.length) * Math.PI * 2 + 0.4 }))
     const hedges: Hedge[] = []
     let comp = 0
@@ -277,23 +306,36 @@ export function SplitBackdrop({ kind }: { kind: Kind }) {
       }
       const inPlane = (r: number, a: number): P3 => [Math.cos(a) * r, 0, Math.sin(a) * r]
       const depthA = (z: number, r: number, near: number, far: number) => far + (near - far) * clamp01((r - z) / (2 * r))
-      /** Cercle de l'orbite ; `part` coupe l'arrière (derrière le globe) de l'avant. */
+      /**
+       * Cercle de l'orbite ; `part` coupe l'arrière (derrière le globe) de l'avant. L'opacité suit la profondeur, au
+       * centième près : les segments voisins de même opacité partent en un seul tracé (une vingtaine au lieu de 120).
+       */
       const ring = (r: number, rgb: string, near: number, far: number, dash = 0, rot = 0, part: 'all' | 'back' | 'front' = 'all') => {
         let prev: P3 | null = null
+        let open = -1
+        const flush = () => {
+          if (open >= 0) ctx.stroke()
+          open = -1
+        }
         for (let i = 0; i <= 120; i++) {
           const p = P(inPlane(r, (i / 120) * Math.PI * 2 + rot))
           if (prev && (!dash || Math.floor(i / dash) % 2 === 0)) {
             const zm = (prev[2] + p[2]) / 2
             if (part === 'all' || (part === 'back') === zm >= 0) {
-              ctx.strokeStyle = `rgba(${rgb}, ${depthA(zm, r, near, far)})`
-              ctx.beginPath()
+              const a = Math.round(depthA(zm, r, near, far) * 100)
+              if (a !== open) {
+                flush()
+                ctx.strokeStyle = `rgba(${rgb}, ${a / 100})`
+                ctx.beginPath()
+                open = a
+              }
               ctx.moveTo(prev[0], prev[1])
               ctx.lineTo(p[0], p[1])
-              ctx.stroke()
-            }
+            } else flush()
           }
           prev = p
         }
+        flush()
       }
 
       // taille du pool : ressort vers la cible ; plein, il reste un instant puis repart petit
@@ -316,8 +358,7 @@ export function SplitBackdrop({ kind }: { kind: Kind }) {
 
       // globe centré sur l'Atlantique (les cinq villes restent visibles), léger balancement
       const lonRot = (-45 + 22 * Math.sin(t * 0.1)) * RAD
-      const gp = 6 * RAD
-      const [cl, sl, cp, sp] = [Math.cos(lonRot), Math.sin(lonRot), Math.cos(gp), Math.sin(gp)]
+      const [cl, sl, cp, sp] = [Math.cos(lonRot), Math.sin(lonRot), Math.cos(GLOBE_TILT), Math.sin(GLOBE_TILT)]
       const gview = (v: P3, lift = 1): P3 => {
         const x = v[0] * cl - v[2] * sl
         const z1 = v[0] * sl + v[2] * cl
@@ -348,24 +389,34 @@ export function SplitBackdrop({ kind }: { kind: Kind }) {
       }
       ring(r2, V, 0.6, 0.18, 3, comp * 0.14, 'back')
 
-      // 2. globe en points : grille régulière à l'écran, chaque point prend la couleur du lieu sous lui
-      const ROWS = 48
-      const g = (2 * GR) / ROWS
-      for (let r = 0; r < ROWS; r++)
-        for (let c = 0; c < ROWS; c++) {
-          const x = ((c + 0.5) / ROWS) * 2 - 1
-          const y = 1 - ((r + 0.5) / ROWS) * 2
-          const rho = Math.hypot(x, y)
-          if (rho > 1) continue
-          const z = Math.sqrt(1 - rho * rho)
-          const y1 = y * cp + z * sp
-          const z1 = -y * sp + z * cp
-          const lat = Math.asin(Math.max(-1, Math.min(1, y1))) / RAD
-          const lon = Math.atan2(x * cl + z1 * sl, -x * sl + z1 * cl) / RAD
-          const land = isLand(lat, lon)
-          const f = 0.5 + 0.5 * z
-          dot(cx + x * GR, cy - y * GR, g * (land ? 0.34 : 0.26), land ? `rgba(${VI}, ${0.9 * f})` : isCoast(lat, lon) ? `rgba(${V}, ${0.3 * f})` : `rgba(${V}, ${0.08 * f})`)
+      // 2. globe en points : grille régulière à l'écran, chaque point prend la couleur du lieu sous lui. La grille et
+      // la latitude de chaque point sont fixes (cf. globeGrid) ; seule la longitude tourne. Les points sont rangés par
+      // couleur (terre, côte, mer) et par opacité au 1/16 près, puis remplis par paquets : une quarantaine de
+      // remplissages au lieu de 1 800.
+      const g = (2 * GR) / GLOBE_ROWS
+      const lonDeg = lonRot / RAD
+      for (const b of buckets) b.length = 0
+      for (let n = 0; n < globe.lat.length; n++) {
+        const lat = globe.lat[n]
+        const lon = globe.theta[n] + lonDeg
+        const kind = isLand(lat, lon) ? 0 : isCoast(lat, lon) ? 1 : 2
+        buckets[kind * SHADES + globe.shade[n]].push(n)
+      }
+      buckets.forEach((list, bi) => {
+        if (!list.length) return
+        const kind = Math.floor(bi / SHADES)
+        const f = 0.5 + 0.5 * ((bi % SHADES) + 0.5) / SHADES
+        const rad = g * (kind === 0 ? 0.34 : 0.26)
+        ctx.fillStyle = kind === 0 ? `rgba(${VI}, ${0.9 * f})` : kind === 1 ? `rgba(${V}, ${0.3 * f})` : `rgba(${V}, ${0.08 * f})`
+        ctx.beginPath()
+        for (const n of list) {
+          const x = cx + globe.x[n] * GR
+          const y = cy - globe.y[n] * GR
+          ctx.moveTo(x + rad, y)
+          ctx.arc(x, y, rad, 0, Math.PI * 2)
         }
+        ctx.fill()
+      })
 
       // 3. le pool : hexagone plein, qui s'éclaire quand une commission rentre
       core *= Math.exp(-dt * 1.8)

@@ -55,13 +55,27 @@ function useHomeScrollState() {
       burst.home = clamp((y - vh * 0.3) / (vh * 0.9))
       burst.chart = clamp((y - vh * 1.5) / (vh * 0.7))
       document.body.classList.toggle('home-scrolled', y > vh * 0.6)
-      // le choix est dépassé quand ses deux boutons sont passés sous la barre du haut
-      const btns = document.querySelectorAll('.split-btn')
-      setDocked(btns.length > 0 && [...btns].every((b) => b.getBoundingClientRect().bottom < 72))
+      // le choix est dépassé quand ses deux boutons sont passés sous la barre du haut (72 px)
+      setDocked(btnBottoms.length > 0 && btnBottoms.every((b) => b - y < 72))
     }
-    onScroll()
+    // Bas des boutons dans la page, mesuré une fois puis à chaque changement de taille de la page (polices, fenêtre) :
+    // mesurer à chaque événement de défilement forçait le calcul de la mise en page. offsetTop ignore les transform
+    // (apparition des cases), on lit donc la position finale.
+    let btnBottoms: number[] = []
+    const measure = () => {
+      btnBottoms = [...document.querySelectorAll<HTMLElement>('.split-btn')].map((b) => {
+        let top = b.offsetHeight
+        for (let e: HTMLElement | null = b; e; e = e.offsetParent as HTMLElement | null) top += e.offsetTop
+        return top
+      })
+      onScroll()
+    }
+    const ro = new ResizeObserver(measure)
+    ro.observe(document.body)
+    measure()
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => {
+      ro.disconnect()
       window.removeEventListener('scroll', onScroll)
       document.body.classList.remove('home-scrolled')
       burst.home = 0

@@ -323,6 +323,18 @@ export function PolyVault({ className, burst, chart, rebuild }: Props) {
     const lift = new Float32Array(NB)
     const ROWS = 70
     const COL_DOTS = Math.ceil(ROWS * 0.62)
+    // Tremblement des points : sin(t·a + k·b) = sin(t·a)·cos(k·b) + cos(t·a)·sin(k·b). Les termes en k sont fixes,
+    // on les calcule une fois (plus de 20 000 sinus par image évités, même rendu).
+    const phases = (n: number, b: number) => {
+      const s = new Float32Array(n)
+      const c = new Float32Array(n)
+      for (let k = 0; k < n; k++) [s[k], c[k]] = [Math.sin(k * b), Math.cos(k * b)]
+      return { s, c }
+    }
+    const gridX = phases(NB * ROWS, 1.7)
+    const gridY = phases(NB * ROWS, 2.3)
+    const colPx = phases(NB * COL_DOTS, 1.3)
+    const colPy = phases(NB * COL_DOTS, 1.9)
 
     // Poussière autour du vault : part vers l'extérieur à l'explosion (sans quitter l'écran).
     const DUST = 900
@@ -381,6 +393,10 @@ export function PolyVault({ className, burst, chart, rebuild }: Props) {
     let last = 0
     let morph = 0
     let hover = 0
+    // canvas caché de la grille pâle du graphique (cf. plus bas)
+    const grid = document.createElement('canvas')
+    const gctx = grid.getContext('2d')!
+    let gridFrame = 0
 
     const frame = () => {
       raf = requestAnimationFrame(frame)
@@ -584,25 +600,49 @@ export function PolyVault({ className, burst, chart, rebuild }: Props) {
         const amp = hWorld * 0.0012 // les points tremblent comme l'encre
         const toX = (x: number) => cx + x * unitPx
         const toY = (y: number) => cy - y * unitPx
-        ctx.globalAlpha = 0.14 * dots
-        ctx.fillStyle = '#23252e'
-        ctx.beginPath()
-        for (let i = 0; i < NB; i++)
-          for (let r = 0; r < ROWS; r++) {
-            const k = i * ROWS + r
-            ctx.rect(toX(colX[i] + Math.sin(t * 9 + k * 1.7) * amp) - 0.8, toY(-hWorld / 2 + (r + 0.5) * dy + Math.cos(t * 7.3 + k * 2.3) * amp) - 0.8, 1.6, 1.6)
+        // Grille pâle : 12 000 points qui tremblent d'un pixel. Les retracer à chaque image occupait presque tout le
+        // processeur ; on les trace dans un canvas caché une image sur trois (à chaque image pendant un changement
+        // d'onglet, quand les colonnes glissent), puis on le recopie d'un coup. Points opaques recopiés à 14 % = même
+        // rendu que des points à 14 % (ils ne se chevauchent pas).
+        const sliding = slide.dir !== 0 && performance.now() - slide.start < SLIDE_MS
+        if (grid.width !== canvas.width || grid.height !== canvas.height) {
+          grid.width = canvas.width
+          grid.height = canvas.height
+          gridFrame = 0
+        }
+        if (gridFrame++ % 3 === 0 || sliding) {
+          gctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+          gctx.clearRect(0, 0, W, H)
+          gctx.fillStyle = '#23252e'
+          const [sa, ca, sb, cb] = [Math.sin(t * 9), Math.cos(t * 9), Math.sin(t * 7.3), Math.cos(t * 7.3)]
+          gctx.beginPath()
+          for (let i = 0; i < NB; i++) {
+            const x0 = toX(colX[i]) - 0.8
+            for (let r = 0; r < ROWS; r++) {
+              const k = i * ROWS + r
+              const wx = sa * gridX.c[k] + ca * gridX.s[k] // sin(t·9 + k·1,7)
+              const wy = cb * gridY.c[k] - sb * gridY.s[k] // cos(t·7,3 + k·2,3)
+              gctx.rect(x0 + wx * amp * unitPx, toY(-hWorld / 2 + (r + 0.5) * dy + wy * amp) - 0.8, 1.6, 1.6)
+            }
           }
-        ctx.fill()
+          gctx.fill()
+        }
+        ctx.globalAlpha = 0.14 * dots
+        ctx.drawImage(grid, 0, 0, W, H)
         ctx.globalAlpha = 0.75 * dots
+        const [sa, ca, sb, cb] = [Math.sin(t * 11), Math.cos(t * 11), Math.sin(t * 8.1), Math.cos(t * 8.1)]
         for (let i = 0; i < NB; i++) {
           const c = BLUE.map((v, n) => Math.round(v + (HOT[n] - v) * lift[i]))
           ctx.fillStyle = `rgb(${c[0]}, ${c[1]}, ${c[2]})`
+          const x0 = toX(colX[i]) - 1.2
           ctx.beginPath()
           for (let r = 0; r < COL_DOTS; r++) {
             const y = bottom + r * dy
             if (y > colTop[i]) break
             const k = i * COL_DOTS + r
-            ctx.rect(toX(colX[i] + Math.sin(t * 11 + k * 1.3) * amp) - 1.2, toY(y + Math.cos(t * 8.1 + k * 1.9) * amp) - 1.2, 2.4, 2.4)
+            const wx = sa * colPx.c[k] + ca * colPx.s[k] // sin(t·11 + k·1,3)
+            const wy = cb * colPy.c[k] - sb * colPy.s[k] // cos(t·8,1 + k·1,9)
+            ctx.rect(x0 + wx * amp * unitPx, toY(y + wy * amp) - 1.2, 2.4, 2.4)
           }
           ctx.fill()
         }
