@@ -4,6 +4,7 @@
 import { useEffect, useRef } from 'react'
 import { Home } from './home/Home'
 import { PositionsPage } from './positions/PositionsPage'
+import { InvestHome } from './invest/InvestHome'
 import { BacktestPage } from './protect/BacktestPage'
 import { ProtectHome } from './protect/ProtectHome'
 import { RiskPage } from './risk/RiskPage'
@@ -48,7 +49,8 @@ function App() {
         {route === '/protect/backtest' && <BacktestPage />}
         {route === '/protect/hedge' && <VaultPage role="sme" />}
         {route === '/protect/hedges' && <PositionsPage view="hedges" />}
-        {route === '/invest' && <VaultPage role="lp" />}
+        {route === '/invest' && <InvestHome />}
+        {route === '/invest/pool' && <VaultPage role="lp" />}
         {route === '/invest/risk' && <RiskPage />}
         {route === '/invest/position' && <PositionsPage view="lp" />}
       </main>

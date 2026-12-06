@@ -41,7 +41,7 @@ const SIDES: Side[] = [
       ['2', 'risk levels'],
       ['0', 'credit risk'],
     ],
-    cta: 'Start investing',
+    cta: 'Invest',
     to: '/invest',
   },
 ]
@@ -85,7 +85,7 @@ export function SplitChoice() {
   return (
     <section className="split" id="choose" aria-labelledby="split-title" ref={root}>
       <header className="choose-head">
-        <p className="section-num reveal">Two sides, one vault</p>
+        <p className="section-num reveal">Two sides, one pool</p>
         <h2 id="split-title" className="big reveal">
           Which side are you on?
         </h2>

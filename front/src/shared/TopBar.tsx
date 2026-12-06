@@ -60,7 +60,7 @@ function Dock({ on }: { on: boolean }) {
         <span className="dock-short">Protect</span>
       </button>
       <button className="dock-btn lp" data-from="lp" tabIndex={on ? 0 : -1} onClick={() => go('/invest')}>
-        <span className="dock-long">Start investing</span>
+        <span className="dock-long">Invest</span>
         <span className="dock-short">Invest</span>
       </button>
     </div>

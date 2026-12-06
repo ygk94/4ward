@@ -61,20 +61,16 @@ function RatesLine({ rates, quote, currency, side, durationSecs }: { rates: Ethe
   const pool = impliedRateBps(quote, side, durationSecs, usd)
   const inSync = live === undefined || pool === null || Math.abs(pool - live) <= SYNC_TOLERANCE_BPS
   const time = rates.updatedAt.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+  // Pour la PME : une phrase simple. Le détail (sources Etherfuse, taux, écart avec le pool) reste en info-bulle.
+  const detail = `Rates: Etherfuse live · ${token ? `${token} ${fmtBps(live!)}` : `${currency} fixed rate`} · USTRY ${fmtBps(usd)} · updated ${time}${
+    pool !== null ? ` · pool ${currency} ${fmtBps(pool)}${inSync ? '' : ' · pool rate out of sync'}` : ''
+  }`
   return (
     <p className="quote-rates tiny muted">
-      Rates:{' '}
-      <a href={ETHERFUSE_SITE} target="_blank" rel="noreferrer">
-        Etherfuse live
-      </a>{' '}
-      · {token ? `${token} ${fmtBps(live!)}` : `${currency} fixed rate`} · USTRY {fmtBps(usd)} · updated {time}
-      {pool !== null && (
-        <>
-          {' '}
-          · pool {currency} {fmtBps(pool)}
-          {!inSync && <b className="down"> · pool rate out of sync</b>}
-        </>
-      )}
+      The locked rate is today’s rate plus the USD / {currency} interest-rate gap over the period.{' '}
+      <a href={ETHERFUSE_SITE} target="_blank" rel="noreferrer" className="info-tip" title={detail} aria-label={detail}>
+        ⓘ
+      </a>
     </p>
   )
 }

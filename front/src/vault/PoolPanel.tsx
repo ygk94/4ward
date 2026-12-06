@@ -65,7 +65,7 @@ export function PoolPanel({ stats, demo, activity, globe = false, link }: Props)
       <header className="pool-head">
         <div className="pool-title">
           <p className="eyebrow">
-            USDC vault · FX hedges {demo && <span className="chip">demo</span>}
+            USDC pool · FX hedges {demo && <span className="chip">demo</span>}
           </p>
           <h1 className="pool-tvl">
             {stats ? fmtUsdc(stats.totalAssets) : '—'} <span>USDC</span>
@@ -75,7 +75,15 @@ export function PoolPanel({ stats, demo, activity, globe = false, link }: Props)
             <b className={lpReturn >= 0 ? 'up' : 'down'}>
               {lpReturn >= 0 ? '+' : ''}
               {pct(lpReturn, 2)}%
-            </b>
+            </b>{' '}
+            <span
+              className="info-tip"
+              tabIndex={0}
+              title="Change in the share price since launch. On testnet the pool runs test hedges on replayed FX rates, so the figure can be negative; it is not a forecast."
+              aria-label="About the LP return: change in the share price since launch. On testnet the pool runs test hedges on replayed FX rates, so the figure can be negative; it is not a forecast."
+            >
+              ⓘ
+            </span>
             {mine && mine.shares > 0n && (
               <>
                 {' '}

@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Hugo Thomas, Clément Darmon, Lancelot Watelle. All rights reserved. See LICENSE.
-// [FRONT] Contenu partagé entre l'About et l'espace « Get protected » : chiffres clés côté entreprise
-// et les quatre étapes d'une couverture.
+// [FRONT] Espace « Get protected » (How it works) : chiffres clés côté entreprise et les quatre étapes d'une
+// couverture. Seule place de ce contenu : l'accueil ne le répète pas.
 
 /** Trois chiffres clés côté entreprise. */
 export function SmeCards() {

@@ -1,19 +1,16 @@
 // Copyright (c) 2026 Hugo Thomas, Clément Darmon, Lancelot Watelle. All rights reserved. See LICENSE.
-// [FRONT — Hugo] Présentation, sous le choix du côté sur l'accueil : le problème, ce qu'on propose aux PME et aux
-// fournisseurs de liquidité, le fonctionnement, le vault en direct. Le défilement doux est porté par l'accueil.
-import { fmtUsdc } from '../shared/contract'
+// [FRONT — Hugo] Présentation, sous le choix du côté sur l'accueil : le problème, puis comment les deux côtés se
+// rejoignent (la PME bloque un prix, le pool le garantit, les investisseurs l'alimentent). Le détail de chaque côté
+// (chiffres, étapes, questions) vit dans son espace : How it works (Get protected) et How it earns (Invest).
+// Le défilement doux est porté par l'accueil.
 import { TRADABLE } from '../shared/config'
-import { usePoolStats } from '../shared/usePool'
 import { go } from '../shared/router'
 import { useReveal } from '../shared/useReveal'
-import { FxLock } from '../visual/FxLock'
-import { HowSteps, SmeCards } from './pitch'
 
 const CURRENCIES = ['MXN', 'BRL', 'ARS', 'EUR', 'COP', 'CLP', 'PEN', 'PHP', 'INR', 'NGN', 'KES', 'ZAR', 'TRY', 'GBP', 'JPY']
 
 export function About() {
   const root = useReveal()
-  const { stats } = usePoolStats()
 
   return (
     <div className="about" id="about" ref={root}>
@@ -39,70 +36,52 @@ export function About() {
         </p>
       </section>
 
-      {/* 02 — PME */}
-      <section className="about-split sme" id="for-smes">
-        <div className="split-head">
-          <p className="section-num reveal">02 — For SMEs</p>
-          <FxLock className="fx-lock-xl reveal" />
-          <h2 className="big reveal">Lock it. Cap it. Forget it.</h2>
-          <p className="lede reveal">A locked price, with the protection you choose.</p>
-        </div>
-        <SmeCards />
-        <button className="btn btn-ghost btn-enter reveal" onClick={() => go('/protect/hedge')}>
-          Hedge an invoice <span aria-hidden>→</span>
-        </button>
-      </section>
-
-      {/* 03 — LP */}
-      <section className="about-split alt" id="for-lps">
-        <div className="split-head">
-          <p className="section-num reveal">03 — For liquidity providers</p>
-          <h2 className="big reveal">Be the shield. Keep the fees.</h2>
-          <p className="lede reveal">Your USDC backs every hedge, and earns a fee on each one.</p>
-        </div>
-        <div className="cards">
-          <article className="card reveal">
-            <p className="card-k">0.5%</p>
-            <p className="card-l">spread on every hedge opened</p>
-            <p className="muted small">Collected by the pool, shared through the share price</p>
-          </article>
-          <article className="card reveal">
-            <p className="card-k">~4%</p>
-            <p className="card-l">target on idle capital in tokenized US Treasuries</p>
-            <p className="muted small">Roadmap, not live on testnet</p>
-          </article>
-          <article className="card reveal">
-            <p className="card-k">0</p>
-            <p className="card-l">credit risk: every max loss is deposited or reserved upfront</p>
-            <p className="muted small">Reserved capital ≤ Dynamic tranche capital, checked by the contract at each new hedge</p>
-          </article>
-        </div>
-        <div className="lp-cta reveal">
-          <button className="btn btn-primary btn-enter" onClick={() => go('/invest')}>
-            Supply USDC <span aria-hidden>→</span>
-          </button>
-          <p className="muted small">
-            {stats ? `${fmtUsdc(stats.totalAssets)} USDC already in the vault` : 'Deposit and withdraw anytime'}
-          </p>
-        </div>
-      </section>
-
-      {/* 04 — comment */}
+      {/* 02 — les deux côtés, un seul schéma */}
       <section className="about-block">
-        <p className="section-num reveal">04 — How it works</p>
-        <HowSteps />
+        <p className="section-num reveal">02 — How it works</p>
+        <h2 className="big reveal">One price locked, one pool behind it.</h2>
+        <div className="two-sides">
+          <article className="side-card sme reveal">
+            <p className="side-who">The business</p>
+            <h3>Locks a price</h3>
+            <p className="muted">
+              Enters an invoice, gets the price it will pay on the due date, and deposits its protection: 5 to 20%,
+              also its maximum loss.
+            </p>
+            <button className="link" onClick={() => go('/protect')}>
+              Get protected →
+            </button>
+          </article>
+          <span className="side-arrow reveal" aria-hidden>
+            →
+          </span>
+          <article className="side-card pool reveal">
+            <p className="side-who">The pool</p>
+            <h3>Backs the hedge</h3>
+            <p className="muted">
+              A Soroban contract on Stellar. Its maximum loss on each hedge is set aside before the business signs: no
+              credit risk on either side.
+            </p>
+          </article>
+          <span className="side-arrow reveal" aria-hidden>
+            ←
+          </span>
+          <article className="side-card lp reveal">
+            <p className="side-who">The investors</p>
+            <h3>Supply the USDC</h3>
+            <p className="muted">
+              They choose their risk level and earn the 0.5% fee the business pays on each hedge.
+            </p>
+            <button className="link" onClick={() => go('/invest')}>
+              Invest →
+            </button>
+          </article>
+        </div>
+        <p className="two-sides-end reveal">
+          <b>On the due date</b>, the pool pays the business the difference if the currency rose, or takes it from the
+          deposit if it fell. The supplier receives exactly their amount.
+        </p>
       </section>
-
-      {/* 05 — chiffres + accès */}
-      <section className="about-cta">
-        <p className="section-num reveal">05 — The vault, live</p>
-        <p className="mega-num reveal">{stats ? fmtUsdc(stats.totalAssets) : '—'}</p>
-        <p className="lede reveal">USDC deposited on testnet, ready to hedge invoices.</p>
-        <button className="btn btn-primary btn-enter reveal" onClick={() => go('/invest')}>
-          See the pool <span aria-hidden>→</span>
-        </button>
-      </section>
-
     </div>
   )
 }

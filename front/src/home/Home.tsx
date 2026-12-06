@@ -125,7 +125,7 @@ export function Home({ route }: { route: Route }) {
     <div className="home-page">
       <section className={`home ${first ? 'home-first' : ''}`} ref={root}>
         <div className="home-copy">
-          <p className="eyebrow">FX hedging for SMEs · Stellar</p>
+          <p className="eyebrow">FX hedging for SMEs · backed by a USDC pool</p>
           <h1 className="display">
             <span className="line">
               <span>Lock today’s rate</span>

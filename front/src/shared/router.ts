@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Hugo Thomas, Clément Darmon, Lancelot Watelle. All rights reserved. See LICENSE.
 // [FRONT — Hugo] Routage par hash : pas de config serveur pour le déploiement statique.
 // Deux espaces séparés : « Get protected » (/protect/…) pour les entreprises, « Invest » (/invest/…) pour les
-// fournisseurs de liquidité. L'accueil (/) est une longue page : le choix du côté, puis la présentation, la FAQ et le
+// fournisseurs de liquidité ; chaque espace s'ouvre sur sa page d'explication (How it works / How it earns). L'accueil (/) est une longue page : le choix du côté, puis la présentation, la FAQ et le
 // pied de page ; /about et /faq affichent cet accueil, défilé jusqu'à la section (ancres du menu).
 import { useSyncExternalStore } from 'react'
 
@@ -14,14 +14,15 @@ export type Route =
   | '/protect/hedge'
   | '/protect/hedges'
   | '/invest'
+  | '/invest/pool'
   | '/invest/risk'
   | '/invest/position'
 
-const ROUTES: Route[] = ['/', '/about', '/faq', '/protect', '/protect/backtest', '/protect/hedge', '/protect/hedges', '/invest', '/invest/risk', '/invest/position']
+const ROUTES: Route[] = ['/', '/about', '/faq', '/protect', '/protect/backtest', '/protect/hedge', '/protect/hedges', '/invest', '/invest/pool', '/invest/risk', '/invest/position']
 
 /** Anciennes adresses (liens partagés, vidéo de démo) : renvoyées vers leur équivalent dans les espaces. */
 const LEGACY: Record<string, Route> = {
-  '/vault': '/invest',
+  '/vault': '/invest/pool',
   '/positions': '/protect/hedges',
   '/risk': '/invest/risk',
 }
@@ -48,7 +49,8 @@ export const SPACES: Record<Space, { label: string; tabs: { route: Route; label:
   invest: {
     label: 'Invest',
     tabs: [
-      { route: '/invest', label: 'Pool' },
+      { route: '/invest', label: 'How it earns' },
+      { route: '/invest/pool', label: 'Pool' },
       { route: '/invest/risk', label: 'Risk lab' },
       { route: '/invest/position', label: 'My position' },
     ],

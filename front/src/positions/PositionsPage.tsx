@@ -75,9 +75,20 @@ export function PositionsPage({ view }: { view: 'hedges' | 'lp' }) {
       <div className="positions empty-state">
         <h1 className="display small-display">{view === 'hedges' ? 'My hedges' : 'My position'}</h1>
         <p className="lede">
-          {view === 'hedges' ? 'Connect your wallet to see your hedges.' : 'Connect your wallet to see your liquidity provider position.'}
+          {view === 'hedges'
+            ? 'Connect your wallet to see your hedges: the locked price, the due date and how each one settled.'
+            : 'Connect your wallet to see your position: its value, your return and what you can withdraw.'}
         </p>
         <WalletButton />
+        {view === 'hedges' ? (
+          <button className="link" onClick={() => go('/protect/hedge')}>
+            No hedge yet? Hedge an invoice →
+          </button>
+        ) : (
+          <button className="link" onClick={() => go('/invest/pool')}>
+            No position yet? Supply USDC →
+          </button>
+        )}
       </div>
     )
   }
@@ -144,7 +155,7 @@ function LpPosition({ lp, error }: { lp: Mine | null; error: string | null }) {
             )}
             {(lp.safe?.balance ?? 0n) > 0n && <p className="muted small">Safe: {fmtUsdc(lp.safe?.balance ?? 0n, 2)} USDC</p>}
           </div>
-          <button className="btn btn-ghost" onClick={() => go('/invest')}>
+          <button className="btn btn-ghost" onClick={() => go('/invest/pool')}>
             Manage →
           </button>
         </article>
@@ -153,7 +164,7 @@ function LpPosition({ lp, error }: { lp: Mine | null; error: string | null }) {
       {lp && !has && (
         <div className="pos-empty">
           <p className="muted">No USDC supplied yet.</p>
-          <button className="btn btn-primary" onClick={() => go('/invest')}>
+          <button className="btn btn-primary" onClick={() => go('/invest/pool')}>
             Supply USDC →
           </button>
         </div>

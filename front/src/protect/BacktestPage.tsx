@@ -138,6 +138,7 @@ export function BacktestPage() {
           Enter the payments you made to foreign suppliers. We replay them on the real exchange rates, through your bank,
           through Stellar alone, and through 4ward.
         </p>
+        <p className="muted small">Past rates, not a promise of future results.</p>
       </header>
 
       <div className="bt-layout">
