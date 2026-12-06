@@ -6,6 +6,7 @@ import { FaqList } from '../home/Faq'
 import { LP_QA } from '../home/faqData'
 import { go, goSection } from '../shared/router'
 import { useReveal } from '../shared/useReveal'
+import { StepArt } from '../visual/StepIcons'
 
 export function InvestHome() {
   const root = useReveal()
@@ -50,7 +51,7 @@ export function InvestHome() {
 
       <section className="space-block">
         <p className="section-num reveal">How it earns</p>
-        <ol className="steps">
+        <ol className="steps has-art tone-lp">
           <li className="reveal">
             <span>01</span>
             <div>
@@ -60,6 +61,7 @@ export function InvestHome() {
                 gains, and the losses first.
               </p>
             </div>
+            <StepArt kind="supply" />
           </li>
           <li className="reveal">
             <span>02</span>
@@ -70,6 +72,7 @@ export function InvestHome() {
                 opens, and the contract refuses any hedge the pool could not cover.
               </p>
             </div>
+            <StepArt kind="fee" />
           </li>
           <li className="reveal">
             <span>03</span>
@@ -80,6 +83,7 @@ export function InvestHome() {
                 flow into the share price.
               </p>
             </div>
+            <StepArt kind="payout" last />
           </li>
         </ol>
       </section>

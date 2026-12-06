@@ -3047,3 +3047,281 @@ body:has(.backtest) .bg-vault {
 .empty-state .link {
   justify-self: start;
 }
+
+/* ---- Illustrations des étapes (How it works / How it earns, cf. StepIcons.tsx) ----
+   Une colonne à droite de chaque étape ; tout part quand l'étape reçoit `in` (useReveal). CSS seulement. */
+.steps.has-art li {
+  grid-template-columns: 80px 1fr 150px;
+  align-items: start;
+}
+.tone-sme .step-art {
+  color: var(--blue);
+}
+.tone-lp .step-art {
+  color: var(--pink-ink);
+}
+.step-art {
+  position: relative;
+  align-self: stretch;
+}
+.step-art svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.step-art .art-text {
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+.step-art .tick {
+  stroke: var(--bg-2);
+  stroke-width: 2.4;
+}
+/* trait qui se dessine */
+.step-art .d {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+}
+.steps li.in .step-art .d {
+  animation: art-draw 0.7s var(--d, 0s) cubic-bezier(0.6, 0, 0.3, 1) forwards;
+}
+/* ligne qui s'allonge depuis la gauche */
+.step-art .grow {
+  transform-box: fill-box;
+  transform-origin: left center;
+  transform: scaleX(0);
+}
+.steps li.in .step-art .grow {
+  animation: art-grow 0.45s var(--d, 0s) cubic-bezier(0.3, 0.7, 0.3, 1) forwards;
+}
+/* apparition avec un petit rebond */
+.step-art .pop {
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: scale(0);
+  opacity: 0;
+}
+.steps li.in .step-art .pop {
+  animation: art-pop 0.5s var(--d, 0s) cubic-bezier(0.3, 1.6, 0.5, 1) forwards;
+}
+.step-art .fade {
+  opacity: 0;
+}
+.steps li.in .step-art .fade {
+  animation: art-fade 0.6s var(--d, 0s) ease forwards;
+}
+/* anse du cadenas : arrive levée, se referme d'un coup sec */
+.step-art .shackle {
+  transform: translateY(-11px);
+  opacity: 0;
+}
+.steps li.in .step-art .shackle {
+  animation: art-snap 0.45s var(--d, 0s) cubic-bezier(0.55, 0, 0.6, 1.8) forwards;
+}
+/* onde autour du cadenas fermé ou du pool qui reçoit */
+.step-art .pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+}
+.steps li.in .step-art .pulse {
+  animation: art-pulse 0.9s var(--d, 0s) ease-out forwards;
+}
+/* pièce qui tombe (dans le wallet, dans le pool) */
+.step-art .coin-drop {
+  opacity: 0;
+}
+.steps li.in .step-art .coin-drop {
+  animation: art-coin-drop 0.75s var(--d, 0s) cubic-bezier(0.5, 0, 0.75, 0.6) forwards;
+}
+/* paiement qui part chez le fournisseur */
+.step-art .coin-travel {
+  opacity: 0;
+}
+.steps li.in .step-art .coin-travel {
+  animation: art-coin-travel 0.9s var(--d, 0s) cubic-bezier(0.4, 0, 0.3, 1) forwards;
+}
+/* commission de 0,5 % qui file en arc vers le pool */
+.step-art .fee-travel {
+  opacity: 0;
+}
+.steps li.in .step-art .fee-travel {
+  animation: art-fee-travel 0.9s var(--d, 0s) cubic-bezier(0.4, 0, 0.4, 1) forwards;
+}
+@keyframes art-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes art-grow {
+  to {
+    transform: scaleX(1);
+  }
+}
+@keyframes art-pop {
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+@keyframes art-fade {
+  to {
+    opacity: 1;
+  }
+}
+@keyframes art-snap {
+  0% {
+    transform: translateY(-11px);
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+@keyframes art-pulse {
+  from {
+    transform: scale(0.55);
+    opacity: 0.55;
+  }
+  to {
+    transform: scale(1.25);
+    opacity: 0;
+  }
+}
+@keyframes art-coin-drop {
+  0% {
+    transform: translateY(-6px);
+    opacity: 0;
+  }
+  25% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  to {
+    transform: translateY(26px);
+    opacity: 0;
+  }
+}
+@keyframes art-coin-travel {
+  0% {
+    transform: translateX(-6px);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  to {
+    transform: translateX(22px);
+    opacity: 0;
+  }
+}
+@keyframes art-fee-travel {
+  0% {
+    transform: translate(0, 0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  50% {
+    transform: translate(24px, -22px);
+  }
+  85% {
+    opacity: 1;
+  }
+  to {
+    transform: translate(48px, 0);
+    opacity: 0;
+  }
+}
+/* flèche vers l'étape suivante : se trace dès que l'étape suivante apparaît */
+.step-link {
+  position: absolute;
+  left: 50%;
+  top: 116px;
+  bottom: -46px;
+  width: 2px;
+  margin-left: -1px;
+  background: repeating-linear-gradient(to bottom, currentColor 0 4px, transparent 4px 9px);
+  opacity: 0.45;
+  transform: scaleY(0);
+  transform-origin: top;
+}
+.step-link::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -2px;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: translateX(-50%) rotate(45deg);
+}
+.steps li.in:has(+ li.in) .step-link {
+  animation: art-link 0.8s 0.15s cubic-bezier(0.5, 0, 0.3, 1) forwards;
+}
+@keyframes art-link {
+  to {
+    transform: scaleY(1);
+  }
+}
+@media (max-width: 640px) {
+  .steps.has-art li {
+    grid-template-columns: 1fr 84px;
+  }
+  .steps.has-art li > span,
+  .steps.has-art li > div:not(.step-art) {
+    grid-column: 1;
+  }
+  .steps.has-art li > .step-art {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+  .step-link {
+    top: 66px;
+    bottom: -30px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .step-art .d {
+    stroke-dashoffset: 0;
+  }
+  .step-art .grow,
+  .step-art .pop,
+  .step-art .shackle,
+  .step-link {
+    transform: none;
+    opacity: 1;
+  }
+  .step-link {
+    opacity: 0.45;
+  }
+  .step-art .fade {
+    opacity: 1;
+  }
+  .step-art .coin-drop,
+  .step-art .coin-travel,
+  .step-art .fee-travel,
+  .step-art .pulse {
+    opacity: 0;
+  }
+  .steps li.in .step-art * {
+    animation: none !important;
+  }
+  .steps li.in .step-link {
+    animation: none;
+  }
+}

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Hugo Thomas, Clément Darmon, Lancelot Watelle. All rights reserved. See LICENSE.
 // [FRONT] Espace « Get protected » (How it works) : chiffres clés côté entreprise et les quatre étapes d'une
-// couverture. Seule place de ce contenu : l'accueil ne le répète pas.
+// couverture, chacune avec son illustration animée (StepArt). Seule place de ce contenu : l'accueil ne le répète pas.
+import { StepArt } from '../visual/StepIcons'
 
 /** Trois chiffres clés côté entreprise. */
 export function SmeCards() {
@@ -28,13 +29,14 @@ export function SmeCards() {
 /** Les quatre étapes d'une couverture, de la facture au règlement. */
 export function HowSteps() {
   return (
-    <ol className="steps">
+    <ol className="steps has-art tone-sme">
       <li className="reveal">
         <span>01</span>
         <div>
           <h3>Enter the invoice</h3>
           <p className="muted">Amount, currency, due date, supplier address.</p>
         </div>
+        <StepArt kind="invoice" />
       </li>
       <li className="reveal">
         <span>02</span>
@@ -42,6 +44,7 @@ export function HowSteps() {
           <h3>Get a locked price</h3>
           <p className="muted">Today’s rate, adjusted for 90 days: “this is what you’ll pay”, as long as the currency stays within your protection.</p>
         </div>
+        <StepArt kind="lock" />
       </li>
       <li className="reveal">
         <span>03</span>
@@ -49,6 +52,7 @@ export function HowSteps() {
           <h3>Sign in your wallet</h3>
           <p className="muted">The margin is deposited into the contract. Nothing more can ever be asked of you.</p>
         </div>
+        <StepArt kind="wallet" />
       </li>
       <li className="reveal">
         <span>04</span>
@@ -56,6 +60,7 @@ export function HowSteps() {
           <h3>On the due date, it all settles</h3>
           <p className="muted">The pool pays or takes the difference, and the supplier receives exactly their pesos.</p>
         </div>
+        <StepArt kind="settle" last />
       </li>
     </ol>
   )
