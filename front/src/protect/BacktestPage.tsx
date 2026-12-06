@@ -10,6 +10,7 @@ import {
   backtest,
   BT_CURRENCIES,
   DEFAULT_ASSUMPTIONS,
+  detectDateOrder,
   iso,
   loadSeries,
   parseAmount,
@@ -18,6 +19,7 @@ import {
   stdev,
   type Assumptions,
   type BtCurrency,
+  type DateOrder,
   type Payment,
   type Result,
   type Row,
@@ -61,6 +63,10 @@ export function BacktestPage() {
   const [from, setFrom] = useState(twoYearsAgo)
   const [to, setTo] = useState(addDays(today, -1))
   const [list, setList] = useState(SAMPLE_LIST)
+  // dates à barres : ordre déduit de la liste ; si rien ne permet de trancher, jour/mois par défaut, au choix de l'utilisateur
+  const [orderPick, setOrderPick] = useState<DateOrder>('dmy')
+  const detected = useMemo(() => detectDateOrder(list), [list])
+  const dateOrder: DateOrder = detected && !detected.ambiguous ? detected.order : orderPick
   const [horizon, setHorizon] = useState(DEFAULT_ASSUMPTIONS.horizonDays)
   const [cap, setCap] = useState(10)
   const [markup, setMarkup] = useState('2.5')
@@ -69,7 +75,7 @@ export function BacktestPage() {
   // paiements saisis
   const input = useMemo((): { payments: Payment[]; error?: string; warn?: string } => {
     if (mode === 'list') {
-      const { payments, errors } = parseList(list)
+      const { payments, errors } = parseList(list, dateOrder)
       if (!payments.length) return { payments, error: 'Paste one payment per line: a date and an amount.' }
       return { payments, warn: errors.length ? `Line${errors.length > 1 ? 's' : ''} ${errors.join(', ')} skipped (no date or amount).` : undefined }
     }
@@ -79,7 +85,7 @@ export function BacktestPage() {
     if (from > to) return { payments: [], error: 'The first payment must come before the last one.' }
     const p = recurring(n, from, to > today ? today : to, every)
     return p.length > 240 ? { payments: [], error: 'That is more than 240 payments: shorten the period.' } : { payments: p }
-  }, [mode, list, amount, date, every, from, to])
+  }, [mode, list, dateOrder, amount, date, every, from, to])
 
   const assumptions: Assumptions = useMemo(
     () => ({
@@ -213,6 +219,22 @@ export function BacktestPage() {
                 {input.payments.length} payment{input.payments.length === 1 ? '' : 's'} read
                 {input.warn ? ` · ${input.warn}` : ''}
               </small>
+              {detected && (
+                <small className="muted bt-date-order">
+                  Dates read as {dateOrder === 'dmy' ? 'day/month/year' : 'month/day/year (US)'}
+                  {detected.ambiguous ? (
+                    <>
+                      {' '}
+                      (these dates could be either).{' '}
+                      <button type="button" className="bt-link" onClick={() => setOrderPick(dateOrder === 'dmy' ? 'mdy' : 'dmy')}>
+                        Read as {dateOrder === 'dmy' ? 'month/day/year' : 'day/month/year'}
+                      </button>
+                    </>
+                  ) : (
+                    '.'
+                  )}
+                </small>
+              )}
             </label>
           )}
 

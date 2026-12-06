@@ -118,7 +118,13 @@ export function recurring(amount: number, start: string, end: string, everyMonth
   return out
 }
 
-/** Montant tel qu'on le tape ou le colle (« 100 000 », « 100,000.50 », « 100000,5 »). */
+/**
+ * Séparateur seul suivi de groupes de 3 chiffres : des milliers (« 1,500 », « 2.000 », « 12.345.678 »). Pas si le nombre
+ * commence par 0 (« 0,500 » = 0,5). Un montant de paiement à 3 décimales n'existe pas en pratique.
+ */
+const THOUSANDS = (sep: ',' | '.') => new RegExp(`^[1-9]\\d{0,2}(\\${sep}\\d{3})+$`)
+
+/** Montant tel qu'on le tape ou le colle (« 100 000 », « 100,000.50 », « 100000,5 », « 2.000 »). */
 export function parseAmount(raw: string): number | null {
   let s = raw.replace(/[\s '’]/g, '').replace(/[^\d.,-]/g, '')
   if (!s) return null
@@ -128,32 +134,60 @@ export function parseAmount(raw: string): number | null {
     // le dernier séparateur est la décimale, l'autre sépare les milliers
     s = lastComma > lastDot ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '')
   } else if (lastComma >= 0) {
-    s = /^\d{1,3}(,\d{3})+$/.test(s) ? s.replace(/,/g, '') : s.replace(',', '.')
-  } else if (/^\d{1,3}(\.\d{3}){2,}$/.test(s)) s = s.replace(/\./g, '')
+    s = THOUSANDS(',').test(s) ? s.replace(/,/g, '') : s.replace(',', '.')
+  } else if (THOUSANDS('.').test(s)) s = s.replace(/\./g, '') // « 2.000 » (tableur français) = 2 000, comme « 2,000 »
   const n = Number(s)
   return Number.isFinite(n) && n > 0 ? n : null
 }
 
-/** Date AAAA-MM-JJ, JJ/MM/AAAA ou JJ.MM.AAAA. */
-export function parseDate(raw: string): string | null {
+/** Ordre des dates à barres ou à points : jour/mois/année (Europe, Amérique latine) ou mois/jour/année (États-Unis). */
+export type DateOrder = 'dmy' | 'mdy'
+
+const SLASH_DATE = /^(\d{1,2})[/.](\d{1,2})[/.](\d{4})$/
+
+/** Date AAAA-MM-JJ, ou JJ/MM/AAAA et JJ.MM.AAAA (MM/JJ/AAAA si `order` = 'mdy'). Refuse les jours qui n'existent pas. */
+export function parseDate(raw: string, order: DateOrder = 'dmy'): string | null {
   const t = raw.trim()
   const isoM = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(t)
-  const euM = /^(\d{1,2})[/.](\d{1,2})[/.](\d{4})$/.exec(t)
-  const ymd = isoM ? [isoM[1], isoM[2], isoM[3]] : euM ? [euM[3], euM[2], euM[1]] : null
+  const slM = SLASH_DATE.exec(t)
+  const ymd = isoM ? [isoM[1], isoM[2], isoM[3]] : slM ? (order === 'mdy' ? [slM[3], slM[1], slM[2]] : [slM[3], slM[2], slM[1]]) : null
   if (!ymd) return null
-  const d = `${ymd[0]}-${ymd[1].padStart(2, '0')}-${ymd[2].padStart(2, '0')}`
-  return Number.isNaN(Date.parse(`${d}T00:00:00Z`)) ? null : d
+  const [y, m, d] = ymd.map(Number)
+  // le 31/02 donnerait le 2 ou 3 mars : on vérifie que le jour existe dans ce mois
+  const check = new Date(Date.UTC(y, m - 1, d))
+  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== m - 1 || check.getUTCDate() !== d) return null
+  return `${ymd[0]}-${ymd[1].padStart(2, '0')}-${ymd[2].padStart(2, '0')}`
+}
+
+const DATE_IN_LINE = /\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.]\d{1,2}[/.]\d{4}/
+
+/**
+ * Ordre des dates à barres d'une liste, déduit des dates elles-mêmes : un premier nombre au-delà de 12 = jour/mois,
+ * un deuxième au-delà de 12 = mois/jour. `null` s'il n'y a pas de date à barres ; `ambiguous` si rien ne permet de
+ * trancher (toutes les dates ont jour et mois ≤ 12) : on lit alors jour/mois et on laisse l'utilisateur basculer.
+ */
+export function detectDateOrder(text: string): { order: DateOrder; ambiguous: boolean } | null {
+  let [dmy, mdy, any] = [false, false, false]
+  for (const line of text.split(/\r?\n/)) {
+    const m = DATE_IN_LINE.exec(line)
+    const s = m && SLASH_DATE.exec(m[0])
+    if (!s) continue
+    any = true
+    if (+s[1] > 12) dmy = true
+    if (+s[2] > 12) mdy = true
+  }
+  if (!any) return null
+  return { order: mdy && !dmy ? 'mdy' : 'dmy', ambiguous: dmy === mdy }
 }
 
 /** Liste collée depuis un tableur : une ligne par paiement, une date et un montant, dans n'importe quel ordre. */
-export function parseList(text: string): { payments: Payment[]; errors: number[] } {
+export function parseList(text: string, order: DateOrder = 'dmy'): { payments: Payment[]; errors: number[] } {
   const payments: Payment[] = []
   const errors: number[] = []
-  const DATE = /\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.]\d{1,2}[/.]\d{4}/
   text.split(/\r?\n/).forEach((line, i) => {
     if (!line.trim()) return
-    const m = DATE.exec(line)
-    const date = m ? parseDate(m[0]) : null
+    const m = DATE_IN_LINE.exec(line)
+    const date = m ? parseDate(m[0], order) : null
     // le montant : ce qui reste une fois la date retirée, séparateurs de colonnes compris
     const amount = m ? parseAmount(line.replace(m[0], ' ').replace(/^[\s;,]+|[\s;,]+$/g, '')) : null
     if (date && amount) payments.push({ date, amount })

@@ -2856,3 +2856,31 @@ body:has(.backtest) .bg-vault {
 .bt-tile .muted {
   color: #5f6473;
 }
+/* liste collée : ordre des dates lu, bouton pour basculer quand les dates ne permettent pas de trancher */
+.bt-date-order {
+  display: block;
+  margin-top: 2px;
+}
+.bt-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+  color: var(--sky-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+/* Chiffres clés dans des cases étroites (mobile) : la taille suit la largeur de la case, et l'unité passe à la ligne
+   plutôt que de couper le nombre (« 1,653,22… »). */
+.kpi {
+  container-type: inline-size;
+}
+@container (max-width: 160px) {
+  .kpi-v {
+    font-size: clamp(15px, 14.5cqi, 28px);
+    white-space: normal;
+    overflow: visible;
+  }
+}
