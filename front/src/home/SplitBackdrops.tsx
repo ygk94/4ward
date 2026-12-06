@@ -2,8 +2,9 @@
 // [FRONT] Fonds animés de l'écran coupé en deux (accueil, choix du côté). Canvas 2D, dessinés seulement quand ils
 // sont à l'écran ; image fixe si l'utilisateur limite les animations.
 // - `fx` (entreprise, bleu) : le geste de l'icône FxLock en grand. Un cours de change se trace en s'agitant, puis la
-//   couverture le fige : un point, une ligne horizontale qui file vers la droite, la bande de protection autour ; le
-//   cours évité continue en pointillé pâle. Puis tout s'efface et un nouveau cours repart.
+//   couverture le fige : un point, puis la ligne horizontale (le prix bloqué, sa bande de protection autour) et le
+//   cours évité, en pointillé pâle, avancent ensemble vers la droite, pointe contre pointe : on voit l'écart se creuser
+//   pendant que le prix reste plat. Puis tout s'efface et un nouveau cours repart.
 // - `pool` (investisseur, violet) : « Parity Orbit ». Le globe en points des continents (même masque que le panneau
 //   pool) au centre, l'orbite des devises inclinée autour comme un anneau de planète, et l'hexagone plein = le pool.
 //   Une couverture est toujours une devise contre le dollar (le pool ne détient que des USDC) : un arc bleu se trace
@@ -31,9 +32,12 @@ function walk(n: number, vol: number) {
   return out
 }
 
-/** Cycle du cours figé (s) : tracé du cours, couverture, cours évité, pause, effacement. */
-const FX = { draw: 2.6, lock: 0.7, after: 2.6, hold: 1.4, fade: 0.8 }
-const FX_CYCLE = FX.draw + FX.lock + FX.after + FX.hold + FX.fade
+/**
+ * Cycle du cours figé (s) : tracé du cours, blocage (point + onde), avancée commune de la ligne bloquée et du cours
+ * évité, pause, effacement.
+ */
+const FX = { draw: 2.6, lock: 0.5, run: 2.8, hold: 1.4, fade: 0.8 }
+const FX_CYCLE = FX.draw + FX.lock + FX.run + FX.hold + FX.fade
 
 // --- pool ---
 const INK = '35, 37, 46'
@@ -108,7 +112,7 @@ export function SplitBackdrop({ kind }: { kind: Kind }) {
 
     // --- fx : un cours par cycle ---
     const N = 90
-    let series = walk(N * 2, 0.3)
+    let series = walk(N * 2 + 1, 0.3)
     let cycle = -1
 
     // --- pool : globe, orbite, couvertures, taille du pool ---
@@ -152,9 +156,9 @@ export function SplitBackdrop({ kind }: { kind: Kind }) {
       const c = Math.floor(t / FX_CYCLE)
       if (c !== cycle) {
         cycle = c
-        series = walk(N * 2, 0.3)
+        series = walk(N * 2 + 1, 0.3)
       }
-      const ct = reduced ? FX.draw + FX.lock + FX.after : t - c * FX_CYCLE
+      const ct = reduced ? FX.draw + FX.lock + FX.run : t - c * FX_CYCLE
       const lockX = W * 0.56
       // haut de la moitié seulement : le texte occupe le bas
       const top = H * 0.1
@@ -190,54 +194,79 @@ export function SplitBackdrop({ kind }: { kind: Kind }) {
         ctx.fill()
       }
 
-      // couverture : bande de protection, ligne figée qui file vers la droite, point
-      const pLock = easeOut(clamp01((ct - FX.draw) / FX.lock))
+      // couverture : point de blocage, puis la ligne bloquée (et sa bande) et le cours évité avancent ensemble.
+      // Une seule progression pour les deux : leurs pointes ont toujours la même abscisse.
+      const pLock = clamp01((ct - FX.draw) / FX.lock)
       if (pLock > 0) {
-        const endX = lockX + (W * 0.96 - lockX) * pLock
+        const run = clamp01((ct - FX.draw - FX.lock) / FX.run)
+        const endX = lockX + (W * 0.96 - lockX) * run
+        const step2 = (W * 0.96 - lockX) / N
         const cap = amp * 0.45
-        const g = ctx.createLinearGradient(0, lockY - cap, 0, lockY + cap)
-        g.addColorStop(0, 'rgba(47, 107, 255, 0)')
-        g.addColorStop(0.5, 'rgba(47, 107, 255, 0.10)')
-        g.addColorStop(1, 'rgba(47, 107, 255, 0)')
-        ctx.globalAlpha = fade
-        ctx.fillStyle = g
-        ctx.fillRect(lockX, lockY - cap, endX - lockX, cap * 2)
 
-        // cours évité, en pointillé pâle (après la ligne : il passe derrière)
-        const pAfter = clamp01((ct - FX.draw - FX.lock * 0.6) / FX.after)
-        if (pAfter > 0) {
-          const n = Math.floor(pAfter * N)
-          const step2 = (W * 0.96 - lockX) / N
+        // bande de protection, jusqu'à la pointe
+        if (run > 0) {
+          const g = ctx.createLinearGradient(0, lockY - cap, 0, lockY + cap)
+          g.addColorStop(0, 'rgba(47, 107, 255, 0)')
+          g.addColorStop(0.5, 'rgba(47, 107, 255, 0.10)')
+          g.addColorStop(1, 'rgba(47, 107, 255, 0)')
+          ctx.globalAlpha = fade
+          ctx.fillStyle = g
+          ctx.fillRect(lockX, lockY - cap, endX - lockX, cap * 2)
+        }
+
+        // cours évité, en pointillé pâle, jusqu'à la même abscisse (dernier segment interpolé)
+        const n = run * N
+        const k = Math.floor(n)
+        const tipY = k >= N ? y(N * 2) : y(N + k) + (y(N + k + 1) - y(N + k)) * (n - k)
+        if (run > 0) {
           ctx.globalAlpha = 0.5 * fade
           ctx.strokeStyle = '#8c7bff'
           ctx.lineWidth = 1.3
           ctx.setLineDash([3, 5])
           ctx.beginPath()
           ctx.moveTo(lockX, lockY)
-          for (let i = 1; i <= n; i++) ctx.lineTo(lockX + i * step2, y(N + i))
+          for (let i = 1; i <= k; i++) ctx.lineTo(lockX + i * step2, y(N + i))
+          ctx.lineTo(endX, tipY)
           ctx.stroke()
           ctx.setLineDash([])
         }
 
-        const lg = ctx.createLinearGradient(lockX, 0, endX, 0)
-        lg.addColorStop(0, '#2f6bff')
-        lg.addColorStop(1, '#6fd3ff')
-        ctx.globalAlpha = 0.18 * fade
-        ctx.strokeStyle = '#2f6bff'
-        ctx.lineWidth = 12
-        ctx.lineCap = 'round'
-        ctx.beginPath()
-        ctx.moveTo(lockX, lockY)
-        ctx.lineTo(endX, lockY)
-        ctx.stroke()
-        ctx.globalAlpha = fade
-        ctx.strokeStyle = lg
-        ctx.lineWidth = 3.4
-        ctx.beginPath()
-        ctx.moveTo(lockX, lockY)
-        ctx.lineTo(endX, lockY)
-        ctx.stroke()
-        ctx.lineCap = 'butt'
+        // ligne bloquée (halo + trait en dégradé)
+        if (run > 0) {
+          const lg = ctx.createLinearGradient(lockX, 0, Math.max(lockX + 1, endX), 0)
+          lg.addColorStop(0, '#2f6bff')
+          lg.addColorStop(1, '#6fd3ff')
+          ctx.globalAlpha = 0.18 * fade
+          ctx.strokeStyle = '#2f6bff'
+          ctx.lineWidth = 12
+          ctx.lineCap = 'round'
+          ctx.beginPath()
+          ctx.moveTo(lockX, lockY)
+          ctx.lineTo(endX, lockY)
+          ctx.stroke()
+          ctx.globalAlpha = fade
+          ctx.strokeStyle = lg
+          ctx.lineWidth = 3.4
+          ctx.beginPath()
+          ctx.moveTo(lockX, lockY)
+          ctx.lineTo(endX, lockY)
+          ctx.stroke()
+          ctx.lineCap = 'butt'
+        }
+
+        // les deux pointes, côte à côte, tant qu'elles avancent
+        if (run > 0 && run < 1) {
+          ctx.globalAlpha = 0.85 * fade
+          ctx.fillStyle = '#8c7bff'
+          ctx.beginPath()
+          ctx.arc(endX, tipY, 2.4, 0, Math.PI * 2)
+          ctx.fill()
+          ctx.globalAlpha = fade
+          ctx.fillStyle = '#2f6bff'
+          ctx.beginPath()
+          ctx.arc(endX, lockY, 3.2, 0, Math.PI * 2)
+          ctx.fill()
+        }
 
         // point de couverture, avec une onde au moment où le prix se fige
         const ring = clamp01((ct - FX.draw) / 0.9)
