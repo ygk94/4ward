@@ -3278,6 +3278,48 @@ body:has(.backtest) .bg-vault {
     transform: scaleY(1);
   }
 }
+/* Une fois toute la liste dessinée (la dernière étape est apparue, ~2 s de dessin), les illustrations pulsent chacune
+   à leur tour, et la flèche suivante s'éclaire au passage : l'œil suit la chaîne. Vague relancée toutes les 7 s. */
+.step-art svg {
+  transform-origin: center;
+}
+.steps.has-art:has(> li:last-child.in) > li > .step-art svg {
+  animation: art-pump 7s var(--pump, 2.2s) ease-in-out infinite;
+}
+.steps.has-art:has(> li:last-child.in) > li.in:has(+ li.in) .step-link {
+  animation:
+    art-link 0.8s 0.15s cubic-bezier(0.5, 0, 0.3, 1) forwards,
+    art-link-flash 7s calc(var(--pump, 2.2s) + 0.3s) ease-in-out infinite;
+}
+.steps.has-art > li:nth-child(2) {
+  --pump: 2.7s;
+}
+.steps.has-art > li:nth-child(3) {
+  --pump: 3.2s;
+}
+.steps.has-art > li:nth-child(4) {
+  --pump: 3.7s;
+}
+@keyframes art-pump {
+  0%,
+  9%,
+  100% {
+    transform: none;
+  }
+  4% {
+    transform: scale(1.1);
+  }
+}
+@keyframes art-link-flash {
+  0%,
+  10%,
+  100% {
+    opacity: 0.45;
+  }
+  4% {
+    opacity: 1;
+  }
+}
 @media (max-width: 640px) {
   .steps.has-art li {
     grid-template-columns: 1fr 84px;
@@ -3321,7 +3363,9 @@ body:has(.backtest) .bg-vault {
   .steps li.in .step-art * {
     animation: none !important;
   }
-  .steps li.in .step-link {
+  .steps li.in .step-link,
+  .steps.has-art:has(> li:last-child.in) > li > .step-art svg,
+  .steps.has-art:has(> li:last-child.in) > li.in:has(+ li.in) .step-link {
     animation: none;
   }
 }
