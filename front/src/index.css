@@ -3369,3 +3369,15 @@ body:has(.backtest) .bg-vault {
     animation: none;
   }
 }
+
+/* Pages d'explication (How it works, How it earns) : fond estompé, moins qu'au Backtest (0,12), pour garder la texture
+   du graphique ; texte des étapes plus foncé (contraste ~5:1 sur le crème) et un peu plus grand. */
+body:has(.protect-home) .bg-vault,
+body:has(.invest-home) .bg-vault {
+  opacity: 0.3;
+}
+.protect-home .steps .muted,
+.invest-home .steps .muted {
+  color: #5f6473;
+  font-size: 17px;
+}
