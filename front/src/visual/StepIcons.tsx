@@ -6,10 +6,45 @@
 // Classes : d = trait qui se dessine, grow = ligne qui s'allonge, pop = rebond d'apparition, fade = fondu ;
 // les autres (shackle, coin-drop…) ont leur propre mouvement. `--d` = retard de chaque morceau.
 import type { CSSProperties, ReactNode } from 'react'
+import { isLand } from './landMask'
 
 export type StepKind = 'invoice' | 'lock' | 'wallet' | 'settle' | 'supply' | 'fee' | 'payout'
 
 const at = (s: number) => ({ '--d': `${s}s` }) as CSSProperties
+
+/** Hexagone pointe en haut (comme le pool de l'accueil) ; `top` / `bottom` = sa moitié haute ou basse. */
+function hex(cx: number, cy: number, r: number, half?: 'top' | 'bottom') {
+  const w = r * Math.cos(Math.PI / 6)
+  const [t, b, ul, ll] = [cy - r, cy + r, cy - r / 2, cy + r / 2]
+  if (half === 'top') return `M${cx} ${t}L${cx + w} ${ul}V${cy}H${cx - w}V${ul}Z`
+  if (half === 'bottom') return `M${cx - w} ${cy}H${cx + w}V${ll}L${cx} ${b}L${cx - w} ${ll}Z`
+  return `M${cx} ${t}L${cx + w} ${ul}V${ll}L${cx} ${b}L${cx - w} ${ll}V${ul}Z`
+}
+
+/**
+ * Globe en points (étape « Businesses hedge ») : même rendu que le globe de la Parity Orbit (accueil), vu depuis
+ * l'Atlantique : grille régulière dans le disque, chaque point prend la couleur du lieu sous lui (terre plus marquée).
+ */
+const GLOBE = { cx: 70, cy: 40, r: 32, rows: 15 }
+const GLOBE_DOTS: { x: number; y: number; land: boolean }[] = []
+{
+  const RAD = Math.PI / 180
+  const [cp, sp] = [Math.cos(6 * RAD), Math.sin(6 * RAD)]
+  const [cl, sl] = [Math.cos(-45 * RAD), Math.sin(-45 * RAD)]
+  for (let r = 0; r < GLOBE.rows; r++)
+    for (let c = 0; c < GLOBE.rows; c++) {
+      const px = ((c + 0.5) / GLOBE.rows) * 2 - 1
+      const py = 1 - ((r + 0.5) / GLOBE.rows) * 2
+      const rho = Math.hypot(px, py)
+      if (rho > 1) continue
+      const z = Math.sqrt(1 - rho * rho)
+      const y1 = py * cp + z * sp
+      const z1 = -py * sp + z * cp
+      const lat = Math.asin(Math.max(-1, Math.min(1, y1))) / RAD
+      const lon = Math.atan2(px * cl + z1 * sl, -px * sl + z1 * cl) / RAD
+      GLOBE_DOTS.push({ x: GLOBE.cx + px * GLOBE.r, y: GLOBE.cy - py * GLOBE.r, land: isLand(lat, lon) })
+    }
+}
 
 function Art({ kind, last, children }: { kind: StepKind; last?: boolean; children: ReactNode }) {
   return (
@@ -89,55 +124,83 @@ export function StepArt({ kind, last }: { kind: StepKind; last?: boolean }) {
           </g>
         </Art>
       )
-    // Investisseur 01 : le pool (deux niveaux, Safe en bas), une pièce USDC y tombe
+    // Investisseur 01 : le pool (hexagone plein, Dynamic au-dessus, Safe en dessous) ; trois pièces USDC y tombent
+    // et il grossit à chaque arrivée (comme le pool de la Parity Orbit, sur l'accueil)
     case 'supply':
       return (
         <Art kind={kind} last={last}>
-          <path className="fade" style={at(0.55)} d="M40.6 64H99.4V75L70 92 40.6 75z" fill="currentColor" fillOpacity="0.16" stroke="none" />
-          <path className="d" pathLength={1} style={at(0.2)} d="M70 24l29.4 17v34L70 92 40.6 75V41z" />
-          <path className="d" pathLength={1} style={at(0.5)} d="M40.6 64H99.4" />
-          <text className="fade art-text" style={at(0.7)} x="70" y="53" textAnchor="middle" stroke="none" fill="currentColor">
-            Dynamic
-          </text>
-          <text className="fade art-text" style={at(0.75)} x="70" y="79" textAnchor="middle" stroke="none" fill="currentColor">
-            Safe
-          </text>
-          <g className="coin-drop" style={at(1.0)}>
-            <circle cx="70" cy="8" r="7" fill="currentColor" fillOpacity="0.16" />
-            <path d="M70 4.5v7" strokeWidth="1.4" />
+          <g className="pop" style={at(0.2)}>
+            <g className="pool-grow" style={at(0.7)}>
+              <path d={hex(70, 58, 32, 'top')} fill="currentColor" fillOpacity="0.85" stroke="none" />
+              <path d={hex(70, 58, 32, 'bottom')} fill="currentColor" fillOpacity="0.3" stroke="none" />
+              <path d={hex(70, 58, 32)} stroke="var(--bg-2)" strokeWidth="1.5" />
+              <path d="M42.3 58h55.4" stroke="var(--bg-2)" strokeWidth="1.5" />
+              <text x="70" y="50" textAnchor="middle" className="art-text" stroke="none" fill="var(--bg-2)">
+                Dynamic
+              </text>
+              <text x="70" y="72" textAnchor="middle" className="art-text" stroke="none" fill="currentColor">
+                Safe
+              </text>
+            </g>
           </g>
-          <circle className="pulse" style={at(1.45)} cx="70" cy="58" r="30" strokeWidth="1.5" />
+          {[0.6, 1.0, 1.4].map((d) => (
+            <g key={d} className="coin-drop" style={at(d)}>
+              <circle cx="70" cy="6" r="6" fill="var(--bg-2)" />
+              <path d="M70 3v6" strokeWidth="1.4" />
+            </g>
+          ))}
         </Art>
       )
-    // Investisseur 02 : une entreprise bloque un prix, sa commission de 0,5 % part vers le pool
+    // Investisseur 02 : sur le globe en points, une couverture USD / MXN se trace (bleu), puis le pool, en dessous,
+    // l'adosse : un fil le relie à l'arc, qui passe au violet
     case 'fee':
       return (
         <Art kind={kind} last={last}>
-          <g className="pop" style={at(0.2)}>
-            <rect x="12" y="50" width="28" height="24" rx="5" fill="currentColor" fillOpacity="0.12" />
-            <path d="M18 50v-7a8 8 0 0 1 16 0v7" />
+          <g className="fade" style={at(0.15)}>
+            {GLOBE_DOTS.map(({ x, y, land }, n) => (
+              <circle key={n} cx={x} cy={y} r={land ? 1.5 : 1.1} fill="currentColor" fillOpacity={land ? 0.55 : 0.14} stroke="none" />
+            ))}
           </g>
-          <path className="d" pathLength={1} style={at(0.35)} d="M112 34l19 11v22l-19 11-19-11V45z" />
-          <path className="fade" style={at(0.6)} d="M44 50Q68 18 90 44" strokeDasharray="3 5" strokeWidth="1.5" />
-          <g className="fee-travel" style={at(0.9)}>
-            <rect x="30" y="41" width="28" height="14" rx="7" fill="var(--bg-2)" />
-            <text x="44" y="51" textAnchor="middle" className="art-text" stroke="none" fill="currentColor">
-              0.5%
-            </text>
-          </g>
-          <path className="fade" style={at(1.75)} d="M112 34l19 11v22l-19 11-19-11V45z" fill="currentColor" fillOpacity="0.18" stroke="none" />
+          <path className="pop" style={at(0.3)} d={hex(70, 86, 12)} fill="currentColor" stroke="none" />
+          <path className="d" pathLength={1} style={at(0.55)} d="M50 38Q66 6 86 44" stroke="var(--blue)" strokeWidth="1.8" />
+          <path className="fade" style={at(1.0)} d="M70 75L68 26" strokeDasharray="2 4" strokeWidth="1.4" />
+          <path className="d" pathLength={1} style={at(1.25)} d="M50 38Q66 6 86 44" strokeWidth="2.4" />
+          <circle className="pop" style={at(0.45)} cx="50" cy="38" r="3" fill="currentColor" stroke="none" />
+          <circle className="pop" style={at(0.5)} cx="86" cy="44" r="3" fill="currentColor" stroke="none" />
+          <text className="fade art-text" style={at(0.6)} x="44" y="41" textAnchor="end" stroke="none" fill="currentColor">
+            USD
+          </text>
+          <text className="fade art-text" style={at(0.65)} x="92" y="47" textAnchor="start" stroke="none" fill="currentColor">
+            MXN
+          </text>
         </Art>
       )
-    // Investisseur 03 : le pool règle dans les deux sens, puis le prix de la part monte
+    // Investisseur 03 : à l'échéance, la commission « +0.5% » revient de la couverture vers le pool, qui grossit
+    // d'un cran ; le prix de la part monte
     case 'payout':
       return (
         <Art kind={kind} last={last}>
-          <path className="d" pathLength={1} style={at(0.2)} d="M38 28l21 12v24L38 76 17 64V40z" />
-          <path className="d" pathLength={1} style={at(0.5)} d="M66 44h26M86 39l6 5-6 5" />
-          <path className="d" pathLength={1} style={at(0.7)} d="M92 60H66M72 55l-6 5 6 5" />
-          <path className="fade" style={at(0.9)} d="M100 84h34" strokeWidth="1.5" />
-          <path className="d" pathLength={1} style={at(1.0)} strokeWidth="2.4" d="M100 78l10-7 9 3 14-17" />
-          <circle className="pop" style={at(1.5)} cx="133" cy="57" r="3.5" fill="currentColor" stroke="none" />
+          <path className="fade" style={at(0.15)} d="M86 34Q104 6 126 30" strokeDasharray="2 4" strokeWidth="1.4" />
+          <g className="pop" style={at(0.25)}>
+            <g className="pool-bump" style={at(1.35)}>
+              <path d={hex(44, 54, 20)} fill="currentColor" fillOpacity="0.85" stroke="none" />
+            </g>
+          </g>
+          <g className="fee-return" style={at(0.6)}>
+            <rect x="90" y="20" width="30" height="14" rx="7" fill="var(--bg-2)" />
+            <text x="105" y="30" textAnchor="middle" className="art-text" stroke="none" fill="currentColor">
+              +0.5%
+            </text>
+          </g>
+          <path className="fade" style={at(1.5)} d="M84 82h48" strokeWidth="1.2" />
+          <path className="d" pathLength={1} style={at(1.6)} strokeWidth="2.2" d="M84 76l11-3 9 2 11-8 15-10" />
+          <circle className="pop" style={at(2.1)} cx="130" cy="57" r="3" fill="currentColor" stroke="none" />
+          <text className="fade art-text" style={at(2.0)} x="108" y="94" textAnchor="middle" stroke="none" fill="currentColor">
+            1.00 → 1.02
+          </text>
+          <text className="fade art-text" style={at(1.9)} x="84" y="66" textAnchor="start" stroke="none" fill="currentColor">
+            share
+          </text>
         </Art>
       )
   }
