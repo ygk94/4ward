@@ -3246,65 +3246,6 @@ body:has(.backtest) .bg-vault {
     opacity: 0;
   }
 }
-/* How it earns (style Parity Orbit) : le pool grossit à chaque pièce, prend un cran quand la commission revient */
-.step-art .pool-grow,
-.step-art .pool-bump {
-  transform-box: fill-box;
-  transform-origin: center;
-}
-.step-art .pool-grow {
-  transform: scale(0.8);
-}
-.steps li.in .step-art .pool-grow {
-  animation: art-pool-grow 1.45s var(--d, 0s) ease-out forwards;
-}
-.steps li.in .step-art .pool-bump {
-  animation: art-pool-bump 0.6s var(--d, 0s) cubic-bezier(0.3, 1.6, 0.5, 1) forwards;
-}
-.step-art .fee-return {
-  opacity: 0;
-}
-.steps li.in .step-art .fee-return {
-  animation: art-fee-return 0.9s var(--d, 0s) cubic-bezier(0.45, 0, 0.35, 1) forwards;
-}
-@keyframes art-pool-grow {
-  0%,
-  33% {
-    transform: scale(0.8);
-  }
-  40%,
-  61% {
-    transform: scale(0.88);
-  }
-  68%,
-  89% {
-    transform: scale(0.95);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-@keyframes art-pool-bump {
-  to {
-    transform: scale(1.18);
-  }
-}
-@keyframes art-fee-return {
-  0% {
-    transform: translate(0, 0);
-    opacity: 0;
-  }
-  20% {
-    opacity: 1;
-  }
-  80% {
-    opacity: 1;
-  }
-  to {
-    transform: translate(-58px, 26px);
-    opacity: 0;
-  }
-}
 /* flèche vers l'étape suivante : se trace dès que l'étape suivante apparaît */
 .step-link {
   position: absolute;
@@ -3416,15 +3357,8 @@ body:has(.backtest) .bg-vault {
   .step-art .coin-drop,
   .step-art .coin-travel,
   .step-art .fee-travel,
-  .step-art .fee-return,
   .step-art .pulse {
     opacity: 0;
-  }
-  .step-art .pool-grow {
-    transform: none;
-  }
-  .step-art .pool-bump {
-    transform: scale(1.18);
   }
   .steps li.in .step-art * {
     animation: none !important;
